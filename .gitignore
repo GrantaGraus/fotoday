@@ -1,0 +1,6 @@
+/fotoday
+/build/
+*.o
+*.pgn
+*.log
+__pycache__/

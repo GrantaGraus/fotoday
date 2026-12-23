@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+python3 "$ROOT/tests/uci_smoke.py" "$ROOT/fotoday"
+python3 "$ROOT/tests/uci_integration.py" "$ROOT/fotoday"
+python3 "$ROOT/tests/uci_gambit.py" "$ROOT/fotoday"
+bash "$ROOT/tests/perft_positions.sh"
+echo "All smoke and mode-transition tests passed."

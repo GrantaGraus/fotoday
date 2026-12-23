@@ -1,0 +1,9 @@
+.git
+.gitignore
+fotoday
+*.zip
+*.tar.gz
+tests
+README.md
+LICENSE
+Makefile

@@ -1,0 +1,1063 @@
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <mutex>
+#include <random>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fotoday {
+
+constexpr int EMPTY = 0;
+constexpr int PAWN = 1;
+constexpr int KNIGHT = 2;
+constexpr int BISHOP = 3;
+constexpr int ROOK = 4;
+constexpr int QUEEN = 5;
+constexpr int KING = 6;
+constexpr int INF = 32000;
+constexpr int MATE = 30000;
+constexpr int MAX_PLY = 96;
+constexpr int TT_BITS = 20;
+constexpr int TT_SIZE = 1 << TT_BITS;
+
+constexpr int WK = 1, WQ = 2, BK = 4, BQ = 8;
+constexpr int FLAG_EP = 1;
+constexpr int FLAG_CASTLE = 2;
+
+inline int colorOf(int p) { return (p > 0) - (p < 0); }
+inline int typeOf(int p) { return std::abs(p); }
+inline int fileOf(int sq) { return sq & 7; }
+inline int rankOf(int sq) { return sq >> 3; }
+inline bool onBoard(int sq) { return sq >= 0 && sq < 64; }
+inline int makePiece(int color, int type) { return color * type; }
+
+std::string squareName(int sq) {
+    if (!onBoard(sq)) return "??";
+    std::string s;
+    s += char('a' + fileOf(sq));
+    s += char('1' + rankOf(sq));
+    return s;
+}
+
+int parseSquare(const std::string& s) {
+    if (s.size() != 2 || s[0] < 'a' || s[0] > 'h' || s[1] < '1' || s[1] > '8') return -1;
+    return (s[1] - '1') * 8 + (s[0] - 'a');
+}
+
+struct Move {
+    int from = -1;
+    int to = -1;
+    int promo = 0;
+    int flags = 0;
+
+    bool operator==(const Move& other) const {
+        return from == other.from && to == other.to && promo == other.promo && flags == other.flags;
+    }
+};
+
+std::string moveToUci(const Move& m) {
+    if (m.from < 0 || m.to < 0) return "0000";
+    std::string s = squareName(m.from) + squareName(m.to);
+    if (m.promo) {
+        const char chars[] = " pnbrqk";
+        s += chars[m.promo];
+    }
+    return s;
+}
+
+struct Position {
+    std::array<int, 64> board{};
+    int side = 1;                 // White = +1, Black = -1
+    int castling = WK | WQ | BK | BQ;
+    int ep = -1;
+    int halfmove = 0;
+    int fullmove = 1;
+};
+
+int kingSquare(const Position& p, int color) {
+    const int king = makePiece(color, KING);
+    for (int s = 0; s < 64; ++s) if (p.board[s] == king) return s;
+    return -1;
+}
+
+bool isSquareAttacked(const Position& p, int target, int byColor) {
+    if (!onBoard(target)) return false;
+    const int tf = fileOf(target), tr = rankOf(target);
+
+    // Pawn attackers.
+    const int pawnRank = tr - byColor;
+    if (pawnRank >= 0 && pawnRank < 8) {
+        for (int df : {-1, 1}) {
+            const int f = tf + df;
+            if (f < 0 || f >= 8) continue;
+            const int from = pawnRank * 8 + f;
+            if (p.board[from] == makePiece(byColor, PAWN)) return true;
+        }
+    }
+
+    // Knights.
+    static constexpr int knightDf[8] = {1, 2, 2, 1, -1, -2, -2, -1};
+    static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
+    for (int i = 0; i < 8; ++i) {
+        const int f = tf + knightDf[i], r = tr + knightDr[i];
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KNIGHT)) return true;
+    }
+
+    // Kings.
+    for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
+        if (!df && !dr) continue;
+        const int f = tf + df, r = tr + dr;
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) return true;
+    }
+
+    // Sliding pieces, looking outward from the target.
+    static constexpr int dirs[8][2] = {
+        {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}
+    };
+    for (int d = 0; d < 8; ++d) {
+        const bool diagonal = d >= 4;
+        int f = tf + dirs[d][0], r = tr + dirs[d][1], distance = 1;
+        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            const int piece = p.board[r * 8 + f];
+            if (piece != EMPTY) {
+                if (colorOf(piece) == byColor) {
+                    const int type = typeOf(piece);
+                    if (type == QUEEN || (diagonal && type == BISHOP) || (!diagonal && type == ROOK)) return true;
+                }
+                break;
+            }
+            ++distance;
+            f += dirs[d][0]; r += dirs[d][1];
+        }
+    }
+    return false;
+}
+
+bool inCheck(const Position& p, int color) {
+    const int k = kingSquare(p, color);
+    return k < 0 || isSquareAttacked(p, k, -color);
+}
+
+Position makeMove(const Position& p, const Move& m) {
+    Position q = p;
+    const int moving = q.board[m.from];
+    const int captured = (m.flags & FLAG_EP) ? makePiece(-p.side, PAWN) : q.board[m.to];
+    q.board[m.from] = EMPTY;
+    if (m.flags & FLAG_EP) q.board[m.to - 8 * p.side] = EMPTY;
+    q.board[m.to] = m.promo ? makePiece(p.side, m.promo) : moving;
+
+    if (m.flags & FLAG_CASTLE) {
+        if (m.to > m.from) { // king side
+            const int rookFrom = m.from + 3;
+            const int rookTo = m.from + 1;
+            q.board[rookTo] = q.board[rookFrom];
+            q.board[rookFrom] = EMPTY;
+        } else {             // queen side
+            const int rookFrom = m.from - 4;
+            const int rookTo = m.from - 1;
+            q.board[rookTo] = q.board[rookFrom];
+            q.board[rookFrom] = EMPTY;
+        }
+    }
+
+    if (typeOf(moving) == KING) q.castling &= (p.side == 1 ? ~(WK | WQ) : ~(BK | BQ));
+    if (typeOf(moving) == ROOK) {
+        if (m.from == 0) q.castling &= ~WQ;
+        if (m.from == 7) q.castling &= ~WK;
+        if (m.from == 56) q.castling &= ~BQ;
+        if (m.from == 63) q.castling &= ~BK;
+    }
+    if (typeOf(captured) == ROOK) {
+        if (m.to == 0) q.castling &= ~WQ;
+        if (m.to == 7) q.castling &= ~WK;
+        if (m.to == 56) q.castling &= ~BQ;
+        if (m.to == 63) q.castling &= ~BK;
+    }
+
+    q.ep = -1;
+    if (typeOf(moving) == PAWN && std::abs(m.to - m.from) == 16) q.ep = (m.to + m.from) / 2;
+    if (typeOf(moving) == PAWN || captured != EMPTY) q.halfmove = 0;
+    else ++q.halfmove;
+    if (p.side == -1) ++q.fullmove;
+    q.side = -p.side;
+    return q;
+}
+
+void addPawnMove(std::vector<Move>& moves, int from, int to, int flags, int color) {
+    const int lastRank = color == 1 ? 7 : 0;
+    if (rankOf(to) == lastRank) {
+        for (int promo : {QUEEN, ROOK, BISHOP, KNIGHT}) moves.push_back({from, to, promo, flags});
+    } else {
+        moves.push_back({from, to, 0, flags});
+    }
+}
+
+std::vector<Move> pseudoMoves(const Position& p) {
+    std::vector<Move> moves;
+    moves.reserve(64);
+    const int color = p.side;
+    auto add = [&](int from, int to, int flags = 0) {
+        if (!onBoard(to)) return;
+        const int target = p.board[to];
+        if (colorOf(target) == color) return;
+        if (typeOf(target) == KING) return; // Kings are never captured; checkmate ends the game.
+        moves.push_back({from, to, 0, flags});
+    };
+
+    static constexpr int knightDf[8] = {1, 2, 2, 1, -1, -2, -2, -1};
+    static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
+    static constexpr int kingDirs[8][2] = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
+
+    for (int from = 0; from < 64; ++from) {
+        const int piece = p.board[from];
+        if (colorOf(piece) != color) continue;
+        const int type = typeOf(piece), f = fileOf(from), r = rankOf(from);
+
+        if (type == PAWN) {
+            const int step = 8 * color;
+            const int one = from + step;
+            if (onBoard(one) && p.board[one] == EMPTY) {
+                addPawnMove(moves, from, one, 0, color);
+                const int startRank = color == 1 ? 1 : 6;
+                const int two = from + 2 * step;
+                if (r == startRank && p.board[two] == EMPTY) moves.push_back({from, two, 0, 0});
+            }
+            for (int df : {-1, 1}) {
+                const int nf = f + df;
+                if (nf < 0 || nf >= 8) continue;
+                const int to = from + step + df;
+                if (onBoard(to) && colorOf(p.board[to]) == -color && typeOf(p.board[to]) != KING) addPawnMove(moves, from, to, 0, color);
+                else if (to == p.ep) moves.push_back({from, to, 0, FLAG_EP});
+            }
+        } else if (type == KNIGHT) {
+            for (int i = 0; i < 8; ++i) {
+                const int nf = f + knightDf[i], nr = r + knightDr[i];
+                if (nf >= 0 && nf < 8 && nr >= 0 && nr < 8) add(from, nr * 8 + nf);
+            }
+        } else if (type == KING) {
+            for (auto& d : kingDirs) {
+                const int nf = f + d[0], nr = r + d[1];
+                if (nf >= 0 && nf < 8 && nr >= 0 && nr < 8) add(from, nr * 8 + nf);
+            }
+            if (!inCheck(p, color)) {
+                if (color == 1 && from == 4) {
+                    if ((p.castling & WK) && p.board[5] == EMPTY && p.board[6] == EMPTY && p.board[7] == makePiece(1, ROOK) &&
+                        !isSquareAttacked(p, 5, -1) && !isSquareAttacked(p, 6, -1)) moves.push_back({4, 6, 0, FLAG_CASTLE});
+                    if ((p.castling & WQ) && p.board[1] == EMPTY && p.board[2] == EMPTY && p.board[3] == EMPTY && p.board[0] == makePiece(1, ROOK) &&
+                        !isSquareAttacked(p, 3, -1) && !isSquareAttacked(p, 2, -1)) moves.push_back({4, 2, 0, FLAG_CASTLE});
+                } else if (color == -1 && from == 60) {
+                    if ((p.castling & BK) && p.board[61] == EMPTY && p.board[62] == EMPTY && p.board[63] == makePiece(-1, ROOK) &&
+                        !isSquareAttacked(p, 61, 1) && !isSquareAttacked(p, 62, 1)) moves.push_back({60, 62, 0, FLAG_CASTLE});
+                    if ((p.castling & BQ) && p.board[57] == EMPTY && p.board[58] == EMPTY && p.board[59] == EMPTY && p.board[56] == makePiece(-1, ROOK) &&
+                        !isSquareAttacked(p, 59, 1) && !isSquareAttacked(p, 58, 1)) moves.push_back({60, 58, 0, FLAG_CASTLE});
+                }
+            }
+        } else {
+            const bool bishopLike = type == BISHOP || type == QUEEN;
+            const bool rookLike = type == ROOK || type == QUEEN;
+            if (bishopLike) {
+                for (int df : {-1, 1}) for (int dr : {-1, 1}) {
+                    int nf = f + df, nr = r + dr;
+                    while (nf >= 0 && nf < 8 && nr >= 0 && nr < 8) {
+                        const int to = nr * 8 + nf;
+                        if (colorOf(p.board[to]) == color) break;
+                        if (typeOf(p.board[to]) == KING && colorOf(p.board[to]) == -color) break;
+                        moves.push_back({from, to, 0, 0});
+                        if (p.board[to] != EMPTY) break;
+                        nf += df; nr += dr;
+                    }
+                }
+            }
+            if (rookLike) {
+                for (int df : {-1, 1}) {
+                    int nf = f + df, nr = r;
+                    while (nf >= 0 && nf < 8) {
+                        const int to = nr * 8 + nf;
+                        if (colorOf(p.board[to]) == color) break;
+                        if (typeOf(p.board[to]) == KING && colorOf(p.board[to]) == -color) break;
+                        moves.push_back({from, to, 0, 0});
+                        if (p.board[to] != EMPTY) break;
+                        nf += df;
+                    }
+                }
+                for (int dr : {-1, 1}) {
+                    int nf = f, nr = r + dr;
+                    while (nr >= 0 && nr < 8) {
+                        const int to = nr * 8 + nf;
+                        if (colorOf(p.board[to]) == color) break;
+                        if (typeOf(p.board[to]) == KING && colorOf(p.board[to]) == -color) break;
+                        moves.push_back({from, to, 0, 0});
+                        if (p.board[to] != EMPTY) break;
+                        nr += dr;
+                    }
+                }
+            }
+        }
+    }
+    return moves;
+}
+
+std::vector<Move> legalMoves(const Position& p) {
+    std::vector<Move> legal;
+    const auto pseudo = pseudoMoves(p);
+    legal.reserve(pseudo.size());
+    for (const Move& m : pseudo) {
+        const Position q = makeMove(p, m);
+        if (!inCheck(q, p.side)) legal.push_back(m);
+    }
+    return legal;
+}
+
+bool parseFen(const std::string& fen, Position& p, std::string& error) {
+    std::istringstream in(fen);
+    std::string placement, side, castling, ep;
+    int halfmove = 0, fullmove = 1;
+    if (!(in >> placement >> side >> castling >> ep >> halfmove >> fullmove)) {
+        error = "FEN must contain six fields";
+        return false;
+    }
+    p = Position{};
+    p.halfmove = halfmove;
+    p.fullmove = fullmove;
+    p.castling = 0;
+    int rank = 7, file = 0;
+    for (char c : placement) {
+        if (c == '/') {
+            if (file != 8 || rank == 0) { error = "Invalid FEN board placement"; return false; }
+            --rank; file = 0; continue;
+        }
+        if (c >= '1' && c <= '8') { file += c - '0'; if (file > 8) { error = "Invalid FEN rank"; return false; } continue; }
+        int type = 0;
+        switch (std::tolower(static_cast<unsigned char>(c))) {
+            case 'p': type = PAWN; break; case 'n': type = KNIGHT; break; case 'b': type = BISHOP; break;
+            case 'r': type = ROOK; break; case 'q': type = QUEEN; break; case 'k': type = KING; break;
+            default: error = "Unknown piece in FEN"; return false;
+        }
+        if (file >= 8 || rank < 0) { error = "Invalid FEN square"; return false; }
+        const int color = std::isupper(static_cast<unsigned char>(c)) ? 1 : -1;
+        p.board[rank * 8 + file] = makePiece(color, type);
+        ++file;
+    }
+    if (rank != 0 || file != 8) { error = "FEN board must contain eight complete ranks"; return false; }
+    if (side == "w") p.side = 1;
+    else if (side == "b") p.side = -1;
+    else { error = "Invalid FEN side to move"; return false; }
+    if (castling != "-") {
+        for (char c : castling) {
+            if (c == 'K') p.castling |= WK; else if (c == 'Q') p.castling |= WQ;
+            else if (c == 'k') p.castling |= BK; else if (c == 'q') p.castling |= BQ;
+            else { error = "Invalid FEN castling rights"; return false; }
+        }
+    }
+    if (ep != "-") {
+        p.ep = parseSquare(ep);
+        if (p.ep < 0) { error = "Invalid FEN en-passant square"; return false; }
+    } else p.ep = -1;
+    if (p.halfmove < 0 || p.fullmove < 1) { error = "Invalid FEN move counters"; return false; }
+    if (kingSquare(p, 1) < 0 || kingSquare(p, -1) < 0) { error = "FEN must contain both kings"; return false; }
+    return true;
+}
+
+const std::string START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+
+struct GameInput {
+    Position start;
+    Position current;
+    std::vector<Move> moves;
+};
+
+bool parsePositionCommand(const std::string& command, GameInput& game, std::string& error) {
+    std::istringstream in(command);
+    std::string token;
+    in >> token; // position
+    if (!(in >> token)) { error = "Missing position argument"; return false; }
+    if (token == "startpos") {
+        if (!parseFen(START_FEN, game.start, error)) return false;
+    } else if (token == "fen") {
+        std::string fen, part;
+        for (int i = 0; i < 6; ++i) {
+            if (!(in >> part)) { error = "Incomplete FEN in position command"; return false; }
+            if (i) fen += ' ';
+            fen += part;
+        }
+        if (!parseFen(fen, game.start, error)) return false;
+    } else {
+        error = "Expected 'startpos' or 'fen'";
+        return false;
+    }
+    game.current = game.start;
+    game.moves.clear();
+    if (!(in >> token)) return true;
+    if (token != "moves") { error = "Unexpected token after position"; return false; }
+    while (in >> token) {
+        const auto legal = legalMoves(game.current);
+        auto it = std::find_if(legal.begin(), legal.end(), [&](const Move& m) { return moveToUci(m) == token; });
+        if (it == legal.end()) { error = "Illegal move in position history: " + token; return false; }
+        game.moves.push_back(*it);
+        game.current = makeMove(game.current, *it);
+    }
+    return true;
+}
+
+uint64_t splitmix64(uint64_t& x) {
+    uint64_t z = (x += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+struct Zobrist {
+    uint64_t piece[13][64]{};
+    uint64_t side = 0;
+    uint64_t castle[16]{};
+    uint64_t ep[8]{};
+    Zobrist() {
+        uint64_t seed = 0xF070DA9ULL;
+        for (int p = 0; p < 13; ++p) for (int s = 0; s < 64; ++s) piece[p][s] = splitmix64(seed);
+        side = splitmix64(seed);
+        for (auto& v : castle) v = splitmix64(seed);
+        for (auto& v : ep) v = splitmix64(seed);
+    }
+};
+
+uint64_t hashPosition(const Position& p) {
+    static const Zobrist z;
+    uint64_t h = 0;
+    for (int s = 0; s < 64; ++s) {
+        const int pc = p.board[s];
+        if (!pc) continue;
+        const int idx = pc > 0 ? pc : 6 + (-pc);
+        h ^= z.piece[idx][s];
+    }
+    if (p.side == -1) h ^= z.side;
+    h ^= z.castle[p.castling & 15];
+    if (p.ep >= 0) h ^= z.ep[fileOf(p.ep)];
+    return h;
+}
+
+enum class Mode { HUNT, ATTACK, FORTRESS };
+const char* modeName(Mode m) {
+    switch (m) { case Mode::HUNT: return "GAMBIT_HUNT"; case Mode::ATTACK: return "ROYAL_ATTACK"; case Mode::FORTRESS: return "ROYAL_FORTRESS"; }
+    return "UNKNOWN";
+}
+
+struct GameModeState {
+    Mode mode = Mode::HUNT;
+    int ownMoves = 0;
+    bool pendingOffer = false;
+    int pendingSquare = -1;
+};
+
+bool queenCanBeCaptured(const Position& p, int ownerColor, int* queenSqOut = nullptr) {
+    int qsq = -1;
+    for (int s = 0; s < 64; ++s) if (p.board[s] == makePiece(ownerColor, QUEEN)) { qsq = s; break; }
+    if (qsq < 0) return false;
+    if (queenSqOut) *queenSqOut = qsq;
+    for (const Move& m : legalMoves(p)) if (m.to == qsq) return true;
+    return false;
+}
+
+GameModeState inferMode(const GameInput& game, int ownerColor, int maxMoves) {
+    GameModeState state;
+    // A FEN may be used as an opening position without its earlier moves.
+    state.ownMoves = std::max(0, game.start.fullmove - 1);
+    if (ownerColor == 1 && game.start.side == -1) ++state.ownMoves;
+    if (state.ownMoves >= maxMoves) state.mode = Mode::FORTRESS;
+
+    Position p = game.start;
+    for (const Move& m : game.moves) {
+        const int mover = p.side;
+        if (state.mode == Mode::HUNT && mover == ownerColor) {
+            ++state.ownMoves;
+        }
+
+        if (state.mode == Mode::HUNT && state.pendingOffer && mover == -ownerColor) {
+            const bool accepted = (m.to == state.pendingSquare && p.board[state.pendingSquare] == makePiece(ownerColor, QUEEN));
+            state.mode = accepted ? Mode::ATTACK : Mode::FORTRESS;
+            state.pendingOffer = false;
+            state.pendingSquare = -1;
+        } else if (state.mode == Mode::HUNT && mover == -ownerColor && p.board[m.to] == makePiece(ownerColor, QUEEN)) {
+            state.mode = Mode::ATTACK;
+        }
+
+        const int movingPiece = p.board[m.from];
+        const Position next = makeMove(p, m);
+        if (state.mode == Mode::HUNT && mover == ownerColor && typeOf(movingPiece) == QUEEN) {
+            int qsq = -1;
+            if (queenCanBeCaptured(next, ownerColor, &qsq)) {
+                state.pendingOffer = true;
+                state.pendingSquare = qsq;
+            }
+        }
+        p = next;
+        if (state.mode == Mode::HUNT && state.ownMoves >= maxMoves && !state.pendingOffer) state.mode = Mode::FORTRESS;
+    }
+    return state;
+}
+
+int pieceValue(int type) {
+    switch (type) { case PAWN: return 100; case KNIGHT: return 320; case BISHOP: return 335; case ROOK: return 500; case QUEEN: return 950; default: return 0; }
+}
+
+int centerScore(int sq) {
+    const int f = fileOf(sq), r = rankOf(sq);
+    const int df = std::min(f, 7 - f), dr = std::min(r, 7 - r);
+    return (df + dr) * 5;
+}
+
+bool squareDefended(const Position& p, int sq, int color) {
+    // Unlike legal-move generation, attack detection must count a friendly
+    // occupied destination as defended (the target piece itself blocks it).
+    return isSquareAttacked(p, sq, color);
+}
+
+int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
+    int score = 0;
+    int material[2] = {0, 0};
+    int phase = 0;
+    for (int s = 0; s < 64; ++s) {
+        const int pc = p.board[s];
+        if (!pc) continue;
+        const int color = colorOf(pc), type = typeOf(pc);
+        const int sign = color;
+        const int value = pieceValue(type);
+        score += sign * value;
+        material[color == 1 ? 0 : 1] += value;
+        if (type == KNIGHT || type == BISHOP) phase += 1;
+        if (type == ROOK) phase += 2;
+        if (type == QUEEN) phase += 4;
+
+        const int relativeRank = color == 1 ? rankOf(s) : 7 - rankOf(s);
+        if (type == PAWN) {
+            score += sign * (relativeRank * 7 + centerScore(s) / 3);
+            // Passed-pawn encouragement: no opposing pawn ahead on the same/adjacent files.
+            bool passed = true;
+            for (int f = std::max(0, fileOf(s) - 1); f <= std::min(7, fileOf(s) + 1); ++f) {
+                for (int r = rankOf(s) + color; r >= 0 && r < 8; r += color) {
+                    if (p.board[r * 8 + f] == makePiece(-color, PAWN)) passed = false;
+                }
+            }
+            if (passed) score += sign * (relativeRank * relativeRank * 3);
+        } else if (type == KNIGHT || type == BISHOP) {
+            score += sign * centerScore(s);
+            if (relativeRank >= 3 && relativeRank <= 5) score += sign * 8;
+        } else if (type == ROOK) {
+            if (relativeRank == 6) score += sign * 16;
+        } else if (type == QUEEN) {
+            score += sign * (centerScore(s) / 2);
+        }
+    }
+
+    // Mild king safety and castling incentives.
+    for (int color : {1, -1}) {
+        const int ks = kingSquare(p, color);
+        if (ks < 0) continue;
+        const int sign = color;
+        const int homeRank = color == 1 ? 0 : 7;
+        if (rankOf(ks) == homeRank && (fileOf(ks) == 2 || fileOf(ks) == 6)) score += sign * 24;
+        const int forward = color == 1 ? 1 : -1;
+        for (int df = -1; df <= 1; ++df) {
+            const int f = fileOf(ks) + df, r = rankOf(ks) + forward;
+            if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(color, PAWN)) score += sign * 9;
+        }
+    }
+
+    if (mode != Mode::HUNT && ownerColor != 0) {
+        const int enemy = -ownerColor;
+        if (mode == Mode::ATTACK) {
+            int targets = 0, kingZone = 0, active = 0;
+            for (int s = 0; s < 64; ++s) {
+                const int pc = p.board[s];
+                if (colorOf(pc) == enemy && typeOf(pc) != KING && isSquareAttacked(p, s, ownerColor)) {
+                    ++targets;
+                    const int val = pieceValue(typeOf(pc));
+                    score += ownerColor * (12 + std::min(18, val / 70));
+                }
+                if (colorOf(pc) == ownerColor && typeOf(pc) != PAWN &&
+                    ((ownerColor == 1 && rankOf(s) >= 4) || (ownerColor == -1 && rankOf(s) <= 3))) ++active;
+            }
+            const int enemyKing = kingSquare(p, enemy);
+            if (enemyKing >= 0) {
+                for (int df = -2; df <= 2; ++df) for (int dr = -2; dr <= 2; ++dr) {
+                    const int f = fileOf(enemyKing) + df, r = rankOf(enemyKing) + dr;
+                    if (f >= 0 && f < 8 && r >= 0 && r < 8 && isSquareAttacked(p, r * 8 + f, ownerColor)) ++kingZone;
+                }
+            }
+            score += ownerColor * (targets * 13 + std::min(active, 5) * 12 + std::min(kingZone, 8) * 7);
+        } else if (mode == Mode::FORTRESS) {
+            int protectedPieces = 0, hangingPieces = 0;
+            for (int s = 0; s < 64; ++s) {
+                const int pc = p.board[s];
+                if (colorOf(pc) != ownerColor || typeOf(pc) == KING) continue;
+                const bool defended = squareDefended(p, s, ownerColor);
+                const bool attacked = isSquareAttacked(p, s, enemy);
+                if (defended) ++protectedPieces;
+                if (attacked && !defended) hangingPieces += pieceValue(typeOf(pc)) / 40;
+            }
+            score += ownerColor * (protectedPieces * 10 - hangingPieces * 22);
+            // The fortress values king shelter and a connected pawn shell.
+            const int ks = kingSquare(p, ownerColor);
+            if (ks >= 0) {
+                for (int df = -2; df <= 2; ++df) {
+                    const int f = fileOf(ks) + df;
+                    const int r = rankOf(ks) + (ownerColor == 1 ? 1 : -1);
+                    if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(ownerColor, PAWN)) score += ownerColor * 7;
+                }
+            }
+        }
+    }
+
+    // Tempo is small but helps avoid aimless moves.
+    score += p.side * 8;
+    return score;
+}
+
+int evaluate(const Position& p, Mode mode, int ownerColor) {
+    return evaluateWhite(p, mode, ownerColor) * p.side;
+}
+
+struct TTEntry {
+    uint64_t key = 0;
+    Move best{};
+    int score = 0;
+    int depth = -1;
+    int bound = 0; // 0 exact, 1 lower, 2 upper
+};
+
+struct SearchLimits {
+    int depth = 6;
+    int movetimeMs = 0;
+    int wtime = -1, btime = -1, winc = 0, binc = 0, movesToGo = 0;
+    bool infinite = false;
+};
+
+struct SearchResult {
+    Move best{};
+    int score = 0;
+    int depth = 0;
+    uint64_t nodes = 0;
+    long long elapsedMs = 0;
+};
+
+class Searcher {
+public:
+    std::atomic<bool>& stop;
+    std::vector<TTEntry>& tt;
+    Mode mode;
+    int ownerColor;
+    std::chrono::steady_clock::time_point deadline;
+    bool hasDeadline = false;
+    uint64_t nodes = 0;
+    int maxDepth = 6;
+    int selDepth = 0;
+    Move killers[MAX_PLY][2]{};
+    int history[2][64][64]{};
+
+    Searcher(std::atomic<bool>& stopFlag, std::vector<TTEntry>& table, Mode m, int owner)
+        : stop(stopFlag), tt(table), mode(m), ownerColor(owner) {}
+
+    bool shouldStop() {
+        if (stop.load(std::memory_order_relaxed)) return true;
+        if ((nodes & 2047ULL) == 0 && hasDeadline && std::chrono::steady_clock::now() >= deadline) {
+            stop.store(true, std::memory_order_relaxed);
+            return true;
+        }
+        return false;
+    }
+
+    int scoreMove(const Position& p, const Move& m, const Move& ttMove, int ply) {
+        if (m == ttMove && ttMove.from >= 0) return 2'000'000;
+        const int victim = (m.flags & FLAG_EP) ? PAWN : typeOf(p.board[m.to]);
+        const int attacker = typeOf(p.board[m.from]);
+        int score = 0;
+        if (victim) score += 1'000'000 + pieceValue(victim) * 10 - pieceValue(attacker);
+        if (m.promo) score += 900'000 + pieceValue(m.promo);
+        if (ply < MAX_PLY) {
+            if (m == killers[ply][0]) score += 800'000;
+            else if (m == killers[ply][1]) score += 700'000;
+        }
+        score += history[p.side == 1 ? 0 : 1][m.from][m.to];
+        return score;
+    }
+
+    void orderMoves(const Position& p, std::vector<Move>& moves, const Move& ttMove, int ply) {
+        std::stable_sort(moves.begin(), moves.end(), [&](const Move& a, const Move& b) {
+            return scoreMove(p, a, ttMove, ply) > scoreMove(p, b, ttMove, ply);
+        });
+    }
+
+    int quiescence(const Position& p, int alpha, int beta, int ply) {
+        ++nodes;
+        if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
+        const bool check = inCheck(p, p.side);
+        int stand = -INF;
+        if (!check) {
+            stand = evaluate(p, mode, ownerColor);
+            if (stand >= beta) return beta;
+            if (stand > alpha) alpha = stand;
+        }
+        auto moves = legalMoves(p);
+        if (moves.empty()) return check ? -MATE + ply : 0;
+        if (!check) {
+            moves.erase(std::remove_if(moves.begin(), moves.end(), [&](const Move& m) {
+                return p.board[m.to] == EMPTY && !(m.flags & FLAG_EP) && !m.promo;
+            }), moves.end());
+        }
+        orderMoves(p, moves, Move{}, ply);
+        for (const Move& m : moves) {
+            if (shouldStop()) break;
+            const Position q = makeMove(p, m);
+            const int score = -quiescence(q, -beta, -alpha, ply + 1);
+            if (score >= beta) return beta;
+            if (score > alpha) alpha = score;
+        }
+        return alpha;
+    }
+
+    int negamax(const Position& p, int depth, int alpha, int beta, int ply) {
+        if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
+        if (p.halfmove >= 100) return 0;
+        if (depth <= 0) return quiescence(p, alpha, beta, ply);
+        ++nodes;
+        const int originalAlpha = alpha;
+        const uint64_t key = hashPosition(p);
+        TTEntry& entry = tt[key & (TT_SIZE - 1)];
+        Move ttMove{};
+        if (entry.key == key) {
+            ttMove = entry.best;
+            if (entry.depth >= depth) {
+                const int ttScore = entry.score > MATE - 1000 ? entry.score - ply : entry.score < -MATE + 1000 ? entry.score + ply : entry.score;
+                if (entry.bound == 0) return ttScore;
+                if (entry.bound == 1 && ttScore >= beta) return ttScore;
+                if (entry.bound == 2 && ttScore <= alpha) return ttScore;
+            }
+        }
+
+        auto moves = legalMoves(p);
+        if (moves.empty()) return inCheck(p, p.side) ? -MATE + ply : 0;
+        orderMoves(p, moves, ttMove, ply);
+
+        int bestScore = -INF;
+        Move bestMove = moves.front();
+        int moveCount = 0;
+        const bool check = inCheck(p, p.side);
+        for (const Move& m : moves) {
+            if (shouldStop()) break;
+            const Position q = makeMove(p, m);
+            int score;
+            ++moveCount;
+            // Conservative late-move reduction: only quiet moves late in the ordering.
+            if (depth >= 3 && moveCount > 4 && !check && p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP)) {
+                score = -negamax(q, depth - 2, -alpha - 1, -alpha, ply + 1);
+                if (score > alpha) score = -negamax(q, depth - 1, -beta, -alpha, ply + 1);
+            } else {
+                score = -negamax(q, depth - 1, -beta, -alpha, ply + 1);
+            }
+            if (score > bestScore) { bestScore = score; bestMove = m; }
+            if (score > alpha) alpha = score;
+            if (alpha >= beta) {
+                if (p.board[m.to] == EMPTY && !m.promo && ply < MAX_PLY) {
+                    if (!(m == killers[ply][0])) { killers[ply][1] = killers[ply][0]; killers[ply][0] = m; }
+                    history[p.side == 1 ? 0 : 1][m.from][m.to] += depth * depth;
+                }
+                break;
+            }
+        }
+        if (!stop.load(std::memory_order_relaxed)) {
+            entry.key = key;
+            entry.best = bestMove;
+            entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
+            entry.depth = depth;
+            entry.bound = bestScore <= originalAlpha ? 2 : bestScore >= beta ? 1 : 0;
+        }
+        return bestScore;
+    }
+
+    SearchResult iterative(const Position& root, const SearchLimits& limits) {
+        SearchResult result;
+        auto legal = legalMoves(root);
+        if (legal.empty()) return result;
+        Move previous = legal.front();
+        const auto start = std::chrono::steady_clock::now();
+        if (limits.movetimeMs > 0) {
+            deadline = start + std::chrono::milliseconds(std::max(10, limits.movetimeMs - 10));
+            hasDeadline = true;
+        } else if (!limits.infinite) {
+            const int remaining = root.side == 1 ? limits.wtime : limits.btime;
+            const int inc = root.side == 1 ? limits.winc : limits.binc;
+            if (remaining >= 0) {
+                const int mtg = limits.movesToGo > 0 ? limits.movesToGo : 25;
+                int budget = remaining / std::max(8, mtg) + inc * 3 / 4;
+                budget = std::max(10, std::min(budget, std::max(10, remaining / 3)));
+                deadline = start + std::chrono::milliseconds(std::max(10, budget - 10));
+                hasDeadline = true;
+            }
+        }
+
+        const int depthLimit = limits.infinite ? 64 : std::max(1, std::min(64, limits.depth));
+        for (int depth = 1; depth <= depthLimit; ++depth) {
+            if (stop.load(std::memory_order_relaxed)) break;
+            auto moves = legalMoves(root);
+            orderMoves(root, moves, previous, 0);
+            int alpha = -INF, beta = INF, bestScore = -INF;
+            Move bestMove = previous;
+            for (const Move& m : moves) {
+                if (shouldStop()) break;
+                const Position q = makeMove(root, m);
+                const int score = -negamax(q, depth - 1, -beta, -alpha, 1);
+                if (score > bestScore) { bestScore = score; bestMove = m; }
+                if (score > alpha) alpha = score;
+            }
+            if (stop.load(std::memory_order_relaxed)) break;
+            previous = bestMove;
+            result.best = bestMove;
+            result.score = bestScore;
+            result.depth = depth;
+            result.nodes = nodes;
+            result.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+            std::cout << "info depth " << depth << " seldepth " << selDepth
+                      << " score cp " << bestScore
+                      << " nodes " << nodes
+                      << " time " << result.elapsedMs
+                      << " pv " << moveToUci(bestMove) << std::endl;
+            if (std::abs(bestScore) > MATE - 1000) break;
+        }
+        return result;
+    }
+
+    int scoreAfterAcceptedSacrifice(const Position& afterCapture, int depth) {
+        // After the opponent takes the offered queen it is our turn, so the score
+        // is already from Fotoday's point of view at this node.
+        const int score = negamax(afterCapture, depth, -INF, INF, 0);
+        return score;
+    }
+};
+
+struct EngineOptions {
+    int gambitMaxMove = 20;
+    int gambitMinScore = -750;
+    int gambitOpportunityCost = 450;
+    int sacrificeSearchDepth = 3;
+};
+
+Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>& rootMoves,
+                                  int ownerColor, int normalBestScore,
+                                  Searcher& searcher, const EngineOptions& options) {
+    Move best{};
+    int bestScore = options.gambitMinScore - 1;
+    int checkedCandidates = 0;
+    for (const Move& m : rootMoves) {
+        if (searcher.shouldStop()) break;
+        if (root.board[m.from] != makePiece(ownerColor, QUEEN)) continue;
+        const Position offered = makeMove(root, m);
+        std::vector<Move> opponentMoves = legalMoves(offered);
+        std::vector<Move> captures;
+        for (const Move& reply : opponentMoves) if (reply.to == m.to && offered.board[m.to] == makePiece(ownerColor, QUEEN)) captures.push_back(reply);
+        if (captures.empty()) continue;
+        ++checkedCandidates;
+        int worstForFotoday = INF;
+        const int depth = std::max(1, std::min(4, options.sacrificeSearchDepth));
+        for (const Move& capture : captures) {
+            if (searcher.shouldStop()) break;
+            const Position afterCapture = makeMove(offered, capture);
+            Searcher attackSearch(searcher.stop, searcher.tt, Mode::ATTACK, ownerColor);
+            attackSearch.deadline = searcher.deadline;
+            attackSearch.hasDeadline = searcher.hasDeadline;
+            const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
+            searcher.nodes += attackSearch.nodes;
+            worstForFotoday = std::min(worstForFotoday, score);
+        }
+        const bool acceptablePosition = worstForFotoday >= options.gambitMinScore;
+        const bool reasonableOpportunityCost = worstForFotoday + options.gambitOpportunityCost >= normalBestScore;
+        if (!searcher.stop.load(std::memory_order_relaxed) && acceptablePosition && reasonableOpportunityCost && worstForFotoday > bestScore) {
+            bestScore = worstForFotoday;
+            best = m;
+        }
+    }
+    if (best.from >= 0) {
+        std::cout << "info string Fotoday found a queen offer; worst evaluated acceptance score " << bestScore
+                  << " cp across " << checkedCandidates << " candidate offer(s)" << std::endl;
+    }
+    return best;
+}
+
+uint64_t perft(const Position& p, int depth) {
+    if (depth <= 0) return 1;
+    const auto moves = legalMoves(p);
+    if (depth == 1) return moves.size();
+    uint64_t nodes = 0;
+    for (const Move& m : moves) nodes += perft(makeMove(p, m), depth - 1);
+    return nodes;
+}
+
+bool parseUciMove(const Position& p, const std::string& text, Move& move) {
+    const auto legal = legalMoves(p);
+    for (const Move& m : legal) if (moveToUci(m) == text) { move = m; return true; }
+    return false;
+}
+
+SearchLimits parseGo(const std::string& command) {
+    SearchLimits limits;
+    limits.depth = 6;
+    std::istringstream in(command);
+    std::string token;
+    in >> token;
+    while (in >> token) {
+        auto readInt = [&](int& value) { std::string v; if (in >> v) { try { value = std::stoi(v); } catch (...) {} } };
+        if (token == "depth") readInt(limits.depth);
+        else if (token == "movetime") readInt(limits.movetimeMs);
+        else if (token == "wtime") readInt(limits.wtime);
+        else if (token == "btime") readInt(limits.btime);
+        else if (token == "winc") readInt(limits.winc);
+        else if (token == "binc") readInt(limits.binc);
+        else if (token == "movestogo") readInt(limits.movesToGo);
+        else if (token == "infinite") limits.infinite = true;
+        else if (token == "ponder") limits.infinite = true;
+    }
+    return limits;
+}
+
+void printUci() {
+    std::cout << "id name Fotoday" << std::endl;
+    std::cout << "id author The Royal Gambiteer project" << std::endl;
+    std::cout << "option name GambitMaxMove type spin default 20 min 1 max 30" << std::endl;
+    std::cout << "option name GambitMinScore type spin default -750 min -1200 max -200" << std::endl;
+    std::cout << "option name GambitOpportunityCost type spin default 450 min 100 max 900" << std::endl;
+    std::cout << "option name SacrificeSearchDepth type spin default 3 min 1 max 4" << std::endl;
+    std::cout << "uciok" << std::endl;
+}
+
+} // namespace fotoday
+
+int main() {
+    using namespace fotoday;
+    Position initial;
+    std::string error;
+    parseFen(START_FEN, initial, error);
+    GameInput game{initial, initial, {}};
+    EngineOptions options;
+    std::vector<TTEntry> tt(TT_SIZE);
+    std::atomic<bool> stopFlag{false};
+    std::thread worker;
+    int ownerColor = 0;
+    bool quit = false;
+
+    auto stopAndJoin = [&]() {
+        stopFlag.store(true, std::memory_order_relaxed);
+        if (worker.joinable()) worker.join();
+    };
+
+    std::string line;
+    while (!quit && std::getline(std::cin, line)) {
+        if (line.empty()) continue;
+        std::istringstream in(line);
+        std::string command;
+        in >> command;
+
+        if (command == "uci") {
+            printUci();
+        } else if (command == "isready") {
+            std::cout << "readyok" << std::endl;
+        } else if (command == "ucinewgame") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            std::fill(tt.begin(), tt.end(), TTEntry{});
+            ownerColor = 0;
+            game = GameInput{initial, initial, {}};
+        } else if (command == "setoption") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            std::string rest = line;
+            const auto namePos = rest.find("name ");
+            const auto valuePos = rest.find(" value ");
+            if (namePos != std::string::npos && valuePos != std::string::npos) {
+                const std::string name = rest.substr(namePos + 5, valuePos - (namePos + 5));
+                int value = 0;
+                try { value = std::stoi(rest.substr(valuePos + 7)); } catch (...) { value = 0; }
+                if (name == "GambitMaxMove") options.gambitMaxMove = std::clamp(value, 1, 30);
+                else if (name == "GambitMinScore") options.gambitMinScore = std::clamp(value, -1200, -200);
+                else if (name == "GambitOpportunityCost") options.gambitOpportunityCost = std::clamp(value, 100, 900);
+                else if (name == "SacrificeSearchDepth") options.sacrificeSearchDepth = std::clamp(value, 1, 4);
+            }
+        } else if (command == "position") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            if (!parsePositionCommand(line, game, error)) {
+                std::cout << "info string position error: " << error << std::endl;
+            }
+        } else if (command == "go") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            const SearchLimits limits = parseGo(line);
+            const GameInput gameCopy = game;
+            const EngineOptions optionsCopy = options;
+            if (ownerColor == 0) ownerColor = game.current.side;
+            const int ownerCopy = ownerColor;
+            const GameModeState modeState = inferMode(gameCopy, ownerCopy, optionsCopy.gambitMaxMove);
+            const Position root = game.current;
+            worker = std::thread([&, root, gameCopy, limits, optionsCopy, ownerCopy, modeState]() {
+                Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy);
+                SearchResult result = searcher.iterative(root, limits);
+                Move selected = result.best;
+                if (modeState.mode == Mode::HUNT && modeState.ownMoves < optionsCopy.gambitMaxMove && !stopFlag.load(std::memory_order_relaxed)) {
+                    const auto rootMoves = legalMoves(root);
+                    const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
+                    if (gambit.from >= 0) {
+                        selected = gambit;
+                        std::cout << "info string mode remains GAMBIT_HUNT until the opponent responds" << std::endl;
+                    }
+                }
+                std::cout << "info string Fotoday mode " << modeName(modeState.mode)
+                          << "; own moves completed " << modeState.ownMoves << std::endl;
+                std::cout << "bestmove " << moveToUci(selected) << std::endl;
+            });
+        } else if (command == "stop") {
+            stopAndJoin();
+        } else if (command == "ponderhit") {
+            // Pondering is not implemented; continue the current search as-is.
+        } else if (command == "quit") {
+            stopAndJoin();
+            quit = true;
+        } else if (command == "perft") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            int depth = 1;
+            in >> depth;
+            const auto begin = std::chrono::steady_clock::now();
+            const uint64_t nodes = perft(game.current, std::max(0, std::min(8, depth)));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin).count();
+            std::cout << "info string perft depth " << depth << " nodes " << nodes << " time " << ms << std::endl;
+        } else if (command == "d") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            for (int r = 7; r >= 0; --r) {
+                std::string row;
+                for (int f = 0; f < 8; ++f) {
+                    const int pc = game.current.board[r * 8 + f];
+                    char c = '.';
+                    if (pc) {
+                        const char chars[] = " PNBRQK";
+                        c = chars[typeOf(pc)];
+                        if (pc < 0) c = char(std::tolower(static_cast<unsigned char>(c)));
+                    }
+                    row += c; row += ' ';
+                }
+                std::cout << row << std::endl;
+            }
+        }
+    }
+    stopAndJoin();
+    return 0;
+}
