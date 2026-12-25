@@ -178,4 +178,39 @@ def check_unbounded_search_still_checks_for_gambits():
 
 
 check_unbounded_search_still_checks_for_gambits()
-print("Queen-offer quality, mode transitions, Fortress safety, and unbounded Gambit Hunt: PASS")
+
+
+def check_timed_search_reserves_time_for_gambits():
+    import time
+
+    p = start()
+    try:
+        send(p, "uci")
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                raise RuntimeError("No uciok during timed Gambit Hunt test")
+            if line.strip() == "uciok":
+                break
+        send(p, "position fen " + FEN)
+        began = time.monotonic()
+        send(p, "go movetime 1000")
+        output = read_best(p)
+        elapsed = time.monotonic() - began
+        if "Fotoday found a queen offer" not in output or "bestmove b1a2" not in output:
+            raise AssertionError(
+                "Timed Gambit Hunt should use its reserved budget to evaluate the offer; "
+                f"got:\\n{output}"
+            )
+        if elapsed > 2.0:
+            raise AssertionError(f"Timed Gambit Hunt exceeded its budget: {elapsed:.2f}s")
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+check_timed_search_reserves_time_for_gambits()
+print("Queen-offer quality, mode transitions, Fortress safety, and timed/unbounded Gambit Hunt: PASS")
