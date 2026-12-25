@@ -213,4 +213,33 @@ def check_timed_search_reserves_time_for_gambits():
 
 
 check_timed_search_reserves_time_for_gambits()
-print("Queen-offer quality, mode transitions, Fortress safety, and timed/unbounded Gambit Hunt: PASS")
+
+
+def check_node_limited_search_reserves_nodes_for_gambits():
+    p = start()
+    try:
+        send(p, "uci")
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                raise RuntimeError("No uciok during node-limited Gambit Hunt test")
+            if line.strip() == "uciok":
+                break
+        send(p, "position fen " + FEN)
+        send(p, "go nodes 50000")
+        output = read_best(p)
+        if "Fotoday found a queen offer" not in output or "bestmove b1a2" not in output:
+            raise AssertionError(
+                "Node-limited Gambit Hunt should reserve nodes for the queen-offer search; "
+                f"got:\\n{output}"
+            )
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+check_node_limited_search_reserves_nodes_for_gambits()
+print("Queen-offer quality, mode transitions, Fortress safety, and timed/node-limited/unbounded Gambit Hunt: PASS")
