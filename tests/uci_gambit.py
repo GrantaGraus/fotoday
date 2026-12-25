@@ -131,4 +131,51 @@ def check_fortress_queen_safety():
 
 check_fortress_queen_safety()
 check_no_bad_sacrifice()
-print("Queen-offer quality gate, accepted/declined transitions, persistent modes, Fortress queen safety: PASS")
+
+
+def check_unbounded_search_still_checks_for_gambits():
+    import select
+
+    p = start()
+    try:
+        send(p, "uci")
+        while True:
+            line = p.stdout.readline()
+            if not line:
+                raise RuntimeError("No uciok during unbounded Gambit Hunt test")
+            if line.strip() == "uciok":
+                break
+        send(p, "position fen " + FEN)
+        send(p, "go infinite")
+        seen_offer = False
+        lines = []
+        while True:
+            ready, _, _ = select.select([p.stdout], [], [], 15)
+            if not ready:
+                raise TimeoutError(
+                    "Unbounded search did not perform a queen-offer scan within 15 seconds"
+                )
+            line = p.stdout.readline()
+            if not line:
+                raise RuntimeError("Engine exited before queen-offer scan: " + "".join(lines))
+            lines.append(line)
+            if "Fotoday found a queen offer" in line:
+                seen_offer = True
+                send(p, "stop")
+                break
+        output = "".join(lines) + read_best(p)
+        if not seen_offer or "bestmove b1a2" not in output:
+            raise AssertionError(
+                "Unbounded search should preserve the discovered queen offer when stopped; "
+                f"got:\\n{output}"
+            )
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+check_unbounded_search_still_checks_for_gambits()
+print("Queen-offer quality, mode transitions, Fortress safety, and unbounded Gambit Hunt: PASS")
