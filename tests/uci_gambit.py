@@ -3,10 +3,10 @@ import subprocess
 import sys
 
 BIN = sys.argv[1] if len(sys.argv) > 1 else "./fotoday"
-# A deliberately constructed tactical test position: the queen can be offered
-# on e4, where the d5-pawn can take it; the g3-knight gives Fotoday tactical
-# compensation. This tests the offer detector, not playing strength.
-FEN = "3q3k/pp6/8/3p2b1/8/6N1/8/K2RQ3 w - - 0 1"
+# A constructed queen-bait tactic.  Qb1-a2 can be taken by Qd5xa2,
+# after which the white king can recapture the black queen.  This tests a
+# genuinely justified offer as well as the permanent mode transitions.
+FEN = "7k/8/8/3q4/R7/8/8/KQ6 w - - 0 1"
 
 
 def start():
@@ -42,9 +42,9 @@ def mode_after(response, expected):
         send(p, "position fen " + FEN)
         send(p, "go depth 4")
         first = read_best(p)
-        if "Fotoday found a queen offer" not in first or "bestmove e1e4" not in first:
-            raise AssertionError("Expected the tactical queen offer e1e4; got:\n" + first)
-        send(p, "position fen " + FEN + " moves e1e4 " + response)
+        if "Fotoday found a queen offer" not in first or "bestmove b1a2" not in first:
+            raise AssertionError("Expected the tactical queen offer b1a2; got:\n" + first)
+        send(p, "position fen " + FEN + " moves b1a2 " + response)
         send(p, "go depth 1")
         followup = read_best(p)
         if expected not in followup:
@@ -82,8 +82,53 @@ def check_no_bad_sacrifice():
             p.kill()
 
 
-# Accept the offer by taking the queen, or decline it with a pawn move.
-mode_after("d5e4", "ROYAL_ATTACK")
-mode_after("d5d4", "ROYAL_FORTRESS")
+# Accept the offer by taking the queen, or decline it with a queen move.
+mode_after("d5a2", "ROYAL_ATTACK")
+mode_after("d5d6", "ROYAL_FORTRESS")
+
+# The selected mode is permanent after the opponent's response.
+def check_persistent_mode(moves, expected):
+    p = start()
+    try:
+        send(p, "uci")
+        while p.stdout.readline().strip() != "uciok":
+            pass
+        send(p, "position fen " + FEN + " moves " + moves)
+        send(p, "go depth 1")
+        output = read_best(p)
+        if expected not in output:
+            raise AssertionError(f"Expected persistent {expected}; got:\n{output}")
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+check_persistent_mode("b1a2 d5a2 a1a2 h8g7", "ROYAL_ATTACK")
+check_persistent_mode("b1a2 d5d6 a4a8 h8g7", "ROYAL_FORTRESS")
+
+# In Fortress, an attacked queen must move out of danger rather than sit en prise.
+def check_fortress_queen_safety():
+    p = start()
+    try:
+        send(p, "uci")
+        while p.stdout.readline().strip() != "uciok":
+            pass
+        send(p, "position fen 7k/8/8/8/8/8/6n1/K3Q3 w - - 0 21")
+        send(p, "go depth 4")
+        output = read_best(p)
+        if "ROYAL_FORTRESS" not in output or "bestmove e1" not in output:
+            raise AssertionError("Fortress should move its attacked queen off e1; got:\n" + output)
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+check_fortress_queen_safety()
 check_no_bad_sacrifice()
-print("Queen-offer detection, persistent modes, and bad-sacrifice guard: PASS")
+print("Queen-offer quality gate, accepted/declined transitions, persistent modes, Fortress queen safety: PASS")

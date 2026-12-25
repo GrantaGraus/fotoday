@@ -128,7 +128,7 @@ bool isSquareAttacked(const Position& p, int target, int byColor) {
     };
     for (int d = 0; d < 8; ++d) {
         const bool diagonal = d >= 4;
-        int f = tf + dirs[d][0], r = tr + dirs[d][1], distance = 1;
+        int f = tf + dirs[d][0], r = tr + dirs[d][1];
         while (f >= 0 && f < 8 && r >= 0 && r < 8) {
             const int piece = p.board[r * 8 + f];
             if (piece != EMPTY) {
@@ -138,11 +138,60 @@ bool isSquareAttacked(const Position& p, int target, int byColor) {
                 }
                 break;
             }
-            ++distance;
             f += dirs[d][0]; r += dirs[d][1];
         }
     }
     return false;
+}
+
+int countAttackers(const Position& p, int target, int byColor) {
+    if (!onBoard(target)) return 0;
+    const int tf = fileOf(target), tr = rankOf(target);
+    int count = 0;
+
+    // Pawn attackers.
+    const int pawnRank = tr - byColor;
+    if (pawnRank >= 0 && pawnRank < 8) {
+        for (int df : {-1, 1}) {
+            const int f = tf + df;
+            if (f >= 0 && f < 8 && p.board[pawnRank * 8 + f] == makePiece(byColor, PAWN)) ++count;
+        }
+    }
+
+    // Knights and king.
+    static constexpr int knightDf[8] = {1, 2, 2, 1, -1, -2, -2, -1};
+    static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
+    for (int i = 0; i < 8; ++i) {
+        const int f = tf + knightDf[i], r = tr + knightDr[i];
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KNIGHT)) ++count;
+    }
+    for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
+        if (!df && !dr) continue;
+        const int f = tf + df, r = tr + dr;
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) ++count;
+    }
+
+    // The first occupied square on each ray is the only possible sliding attacker.
+    static constexpr int dirs[8][2] = {
+        {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}
+    };
+    for (int d = 0; d < 8; ++d) {
+        const bool diagonal = d >= 4;
+        int f = tf + dirs[d][0], r = tr + dirs[d][1];
+        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            const int pc = p.board[r * 8 + f];
+            if (pc != EMPTY) {
+                if (colorOf(pc) == byColor) {
+                    const int type = typeOf(pc);
+                    if (type == QUEEN || (diagonal && type == BISHOP) || (!diagonal && type == ROOK)) ++count;
+                }
+                break;
+            }
+            f += dirs[d][0];
+            r += dirs[d][1];
+        }
+    }
+    return count;
 }
 
 bool inCheck(const Position& p, int color) {
@@ -517,115 +566,186 @@ int centerScore(int sq) {
     return (df + dr) * 5;
 }
 
-bool squareDefended(const Position& p, int sq, int color) {
-    // Unlike legal-move generation, attack detection must count a friendly
-    // occupied destination as defended (the target piece itself blocks it).
-    return isSquareAttacked(p, sq, color);
-}
-
 int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
     int score = 0;
-    int material[2] = {0, 0};
     int phase = 0;
+    int bishopCount[2] = {0, 0};
+
+    // Material phase controls how strongly opening-specific terms are applied.
+    for (int pc : p.board) {
+        const int type = typeOf(pc);
+        if (type == KNIGHT || type == BISHOP) ++phase;
+        else if (type == ROOK) phase += 2;
+        else if (type == QUEEN) phase += 4;
+        if (type == BISHOP) ++bishopCount[pc > 0 ? 0 : 1];
+    }
+
     for (int s = 0; s < 64; ++s) {
         const int pc = p.board[s];
         if (!pc) continue;
         const int color = colorOf(pc), type = typeOf(pc);
         const int sign = color;
         const int value = pieceValue(type);
-        score += sign * value;
-        material[color == 1 ? 0 : 1] += value;
-        if (type == KNIGHT || type == BISHOP) phase += 1;
-        if (type == ROOK) phase += 2;
-        if (type == QUEEN) phase += 4;
-
         const int relativeRank = color == 1 ? rankOf(s) : 7 - rankOf(s);
+        score += sign * value;
+
         if (type == PAWN) {
             score += sign * (relativeRank * 7 + centerScore(s) / 3);
-            // Passed-pawn encouragement: no opposing pawn ahead on the same/adjacent files.
+            if (phase >= 14) {
+                if ((fileOf(s) == 3 || fileOf(s) == 4) && relativeRank >= 3) score += sign * 9;
+                if ((fileOf(s) == 0 || fileOf(s) == 7) && relativeRank >= 2)
+                    score -= sign * (relativeRank - 1) * 9;
+            }
+
             bool passed = true;
+            bool friendlyPawnAdjacent = false;
+            int friendlyPawnsOnFile = 0;
             for (int f = std::max(0, fileOf(s) - 1); f <= std::min(7, fileOf(s) + 1); ++f) {
-                for (int r = rankOf(s) + color; r >= 0 && r < 8; r += color) {
-                    if (p.board[r * 8 + f] == makePiece(-color, PAWN)) passed = false;
+                for (int r = 0; r < 8; ++r) {
+                    if (p.board[r * 8 + f] == makePiece(color, PAWN)) {
+                        if (f != fileOf(s)) friendlyPawnAdjacent = true;
+                        if (f == fileOf(s)) ++friendlyPawnsOnFile;
+                    }
+                    if (f >= fileOf(s) - 1 && f <= fileOf(s) + 1 &&
+                        ((color == 1 && r > rankOf(s)) || (color == -1 && r < rankOf(s))) &&
+                        p.board[r * 8 + f] == makePiece(-color, PAWN)) passed = false;
                 }
             }
-            if (passed) score += sign * (relativeRank * relativeRank * 3);
+            if (!friendlyPawnAdjacent) score -= sign * 10;             // isolated pawn
+            if (friendlyPawnsOnFile > 1) score -= sign * 12;            // doubled pawn
+            if (passed) score += sign * (relativeRank * relativeRank * 4);
         } else if (type == KNIGHT || type == BISHOP) {
             score += sign * centerScore(s);
             if (relativeRank >= 3 && relativeRank <= 5) score += sign * 8;
+            if (phase >= 14) {
+                const bool homeMinor = (type == KNIGHT &&
+                    ((color == 1 && (s == 1 || s == 6)) || (color == -1 && (s == 57 || s == 62)))) ||
+                    (type == BISHOP &&
+                    ((color == 1 && (s == 2 || s == 5)) || (color == -1 && (s == 58 || s == 61))));
+                if (!homeMinor) score += sign * 14;
+            }
         } else if (type == ROOK) {
-            if (relativeRank == 6) score += sign * 16;
+            if (relativeRank == 6) score += sign * 20;
+            bool ownPawn = false, enemyPawn = false;
+            for (int r = 0; r < 8; ++r) {
+                const int onFile = p.board[r * 8 + fileOf(s)];
+                if (onFile == makePiece(color, PAWN)) ownPawn = true;
+                if (onFile == makePiece(-color, PAWN)) enemyPawn = true;
+            }
+            if (!ownPawn && !enemyPawn) score += sign * 18;
+            else if (!ownPawn) score += sign * 9;
         } else if (type == QUEEN) {
             score += sign * (centerScore(s) / 2);
         }
     }
 
-    // Mild king safety and castling incentives.
+    // Bishop pair.
+    if (bishopCount[0] >= 2) score += 28;
+    if (bishopCount[1] >= 2) score -= 28;
+
+    // King shelter and basic positional safety.
     for (int color : {1, -1}) {
         const int ks = kingSquare(p, color);
         if (ks < 0) continue;
         const int sign = color;
         const int homeRank = color == 1 ? 0 : 7;
-        if (rankOf(ks) == homeRank && (fileOf(ks) == 2 || fileOf(ks) == 6)) score += sign * 24;
+        if (rankOf(ks) == homeRank && (fileOf(ks) == 2 || fileOf(ks) == 6)) score += sign * 26;
         const int forward = color == 1 ? 1 : -1;
         for (int df = -1; df <= 1; ++df) {
             const int f = fileOf(ks) + df, r = rankOf(ks) + forward;
-            if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(color, PAWN)) score += sign * 9;
+            if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(color, PAWN)) score += sign * 10;
+        }
+        if (phase >= 12 && rankOf(ks) == homeRank && fileOf(ks) >= 2 && fileOf(ks) <= 5)
+            score -= sign * 12; // a king left in the centre while heavy pieces remain
+    }
+
+    // Threat accounting is deliberately conservative.  It does not replace
+    // tactical search, but discourages leaving valuable pieces en prise.
+    int fortressRisk[2] = {0, 0};
+    int protectedCount[2] = {0, 0};
+    for (int sq = 0; sq < 64; ++sq) {
+        const int pc = p.board[sq];
+        if (!pc || typeOf(pc) == KING) continue;
+        const int color = colorOf(pc);
+        const int idx = color == 1 ? 0 : 1;
+        const int attackers = countAttackers(p, sq, -color);
+        const int defenders = countAttackers(p, sq, color);
+        if (defenders > 0) ++protectedCount[idx];
+        if (attackers > 0) {
+            const int value = pieceValue(typeOf(pc));
+            int penalty = defenders == 0 ? value * 35 / 100 : (attackers >= defenders ? value * 10 / 100 : value * 4 / 100);
+            if (typeOf(pc) == QUEEN) penalty += defenders == 0 ? 260 : 65;
+            fortressRisk[idx] += penalty;
+            score -= color * penalty / 2;
         }
     }
 
     if (mode != Mode::HUNT && ownerColor != 0) {
         const int enemy = -ownerColor;
         if (mode == Mode::ATTACK) {
-            int targets = 0, kingZone = 0, active = 0;
-            for (int s = 0; s < 64; ++s) {
-                const int pc = p.board[s];
-                if (colorOf(pc) == enemy && typeOf(pc) != KING && isSquareAttacked(p, s, ownerColor)) {
-                    ++targets;
-                    const int val = pieceValue(typeOf(pc));
-                    score += ownerColor * (12 + std::min(18, val / 70));
+            int pressure = 0, kingZone = 0, active = 0, attackedTargets = 0;
+            for (int sq = 0; sq < 64; ++sq) {
+                const int pc = p.board[sq];
+                if (colorOf(pc) == enemy && typeOf(pc) != KING) {
+                    const int attackers = countAttackers(p, sq, ownerColor);
+                    if (attackers > 0) {
+                        ++attackedTargets;
+                        const int defenders = countAttackers(p, sq, enemy);
+                        const int val = pieceValue(typeOf(pc));
+                        pressure += 10 + std::min(24, val / 45);
+                        if (attackers > defenders) pressure += 12;
+                        if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) pressure += 8;
+                    }
                 }
                 if (colorOf(pc) == ownerColor && typeOf(pc) != PAWN &&
-                    ((ownerColor == 1 && rankOf(s) >= 4) || (ownerColor == -1 && rankOf(s) <= 3))) ++active;
+                    ((ownerColor == 1 && rankOf(sq) >= 4) || (ownerColor == -1 && rankOf(sq) <= 3))) ++active;
             }
             const int enemyKing = kingSquare(p, enemy);
             if (enemyKing >= 0) {
                 for (int df = -2; df <= 2; ++df) for (int dr = -2; dr <= 2; ++dr) {
                     const int f = fileOf(enemyKing) + df, r = rankOf(enemyKing) + dr;
-                    if (f >= 0 && f < 8 && r >= 0 && r < 8 && isSquareAttacked(p, r * 8 + f, ownerColor)) ++kingZone;
+                    if (f >= 0 && f < 8 && r >= 0 && r < 8 && countAttackers(p, r * 8 + f, ownerColor) > 0) ++kingZone;
                 }
             }
-            score += ownerColor * (targets * 13 + std::min(active, 5) * 12 + std::min(kingZone, 8) * 7);
+            if (inCheck(p, enemy)) pressure += 75;
+            score += ownerColor * (pressure + attackedTargets * 8 + std::min(active, 5) * 14 + std::min(kingZone, 10) * 8);
         } else if (mode == Mode::FORTRESS) {
-            int protectedPieces = 0, hangingPieces = 0;
-            for (int s = 0; s < 64; ++s) {
-                const int pc = p.board[s];
-                if (colorOf(pc) != ownerColor || typeOf(pc) == KING) continue;
-                const bool defended = squareDefended(p, s, ownerColor);
-                const bool attacked = isSquareAttacked(p, s, enemy);
-                if (defended) ++protectedPieces;
-                if (attacked && !defended) hangingPieces += pieceValue(typeOf(pc)) / 40;
+            // Fortress values defended structure and penalizes loose material,
+            // with an extra premium on keeping the queen out of immediate danger.
+            const int ownerIdx = ownerColor == 1 ? 0 : 1;
+            int queenThreat = 0;
+            for (int sq = 0; sq < 64; ++sq) {
+                if (p.board[sq] == makePiece(ownerColor, QUEEN) && countAttackers(p, sq, enemy) > 0) {
+                    queenThreat = countAttackers(p, sq, ownerColor) > 0 ? 100 : 300;
+                }
             }
-            score += ownerColor * (protectedPieces * 10 - hangingPieces * 22);
-            // The fortress values king shelter and a connected pawn shell.
+            score += ownerColor * (protectedCount[ownerIdx] * 5 - fortressRisk[ownerIdx] / 3 - queenThreat);
             const int ks = kingSquare(p, ownerColor);
             if (ks >= 0) {
                 for (int df = -2; df <= 2; ++df) {
                     const int f = fileOf(ks) + df;
                     const int r = rankOf(ks) + (ownerColor == 1 ? 1 : -1);
-                    if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(ownerColor, PAWN)) score += ownerColor * 7;
+                    if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(ownerColor, PAWN)) score += ownerColor * 8;
                 }
             }
         }
     }
 
-    // Tempo is small but helps avoid aimless moves.
+    // A small tempo bonus prevents aimless shuffling.
     score += p.side * 8;
     return score;
 }
 
 int evaluate(const Position& p, Mode mode, int ownerColor) {
     return evaluateWhite(p, mode, ownerColor) * p.side;
+}
+
+uint64_t searchHash(const Position& p, Mode mode, int ownerColor) {
+    uint64_t key = hashPosition(p);
+    key ^= 0x9e3779b97f4a7c15ULL * (static_cast<uint64_t>(mode) + 1ULL);
+    key ^= 0xbf58476d1ce4e5b9ULL * static_cast<uint64_t>(ownerColor + 2);
+    key ^= 0x94d049bb133111ebULL * static_cast<uint64_t>(std::min(100, p.halfmove) + 1);
+    return key;
 }
 
 struct TTEntry {
@@ -637,8 +757,10 @@ struct TTEntry {
 };
 
 struct SearchLimits {
-    int depth = 6;
+    int depth = 64;
+    bool depthSpecified = false;
     int movetimeMs = 0;
+    uint64_t nodes = 0;
     int wtime = -1, btime = -1, winc = 0, binc = 0, movesToGo = 0;
     bool infinite = false;
 };
@@ -660,7 +782,7 @@ public:
     std::chrono::steady_clock::time_point deadline;
     bool hasDeadline = false;
     uint64_t nodes = 0;
-    int maxDepth = 6;
+    uint64_t nodeLimit = 0;
     int selDepth = 0;
     Move killers[MAX_PLY][2]{};
     int history[2][64][64]{};
@@ -670,7 +792,11 @@ public:
 
     bool shouldStop() {
         if (stop.load(std::memory_order_relaxed)) return true;
-        if ((nodes & 2047ULL) == 0 && hasDeadline && std::chrono::steady_clock::now() >= deadline) {
+        if (nodeLimit > 0 && nodes >= nodeLimit) {
+            stop.store(true, std::memory_order_relaxed);
+            return true;
+        }
+        if ((nodes & 255ULL) == 0 && hasDeadline && std::chrono::steady_clock::now() >= deadline) {
             stop.store(true, std::memory_order_relaxed);
             return true;
         }
@@ -699,6 +825,7 @@ public:
     }
 
     int quiescence(const Position& p, int alpha, int beta, int ply) {
+        selDepth = std::max(selDepth, ply);
         ++nodes;
         if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         const bool check = inCheck(p, p.side);
@@ -727,12 +854,13 @@ public:
     }
 
     int negamax(const Position& p, int depth, int alpha, int beta, int ply) {
+        selDepth = std::max(selDepth, ply);
         if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         if (p.halfmove >= 100) return 0;
         if (depth <= 0) return quiescence(p, alpha, beta, ply);
         ++nodes;
         const int originalAlpha = alpha;
-        const uint64_t key = hashPosition(p);
+        const uint64_t key = searchHash(p, mode, ownerColor);
         TTEntry& entry = tt[key & (TT_SIZE - 1)];
         Move ttMove{};
         if (entry.key == key) {
@@ -758,8 +886,9 @@ public:
             const Position q = makeMove(p, m);
             int score;
             ++moveCount;
-            // Conservative late-move reduction: only quiet moves late in the ordering.
-            if (depth >= 3 && moveCount > 4 && !check && p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP)) {
+            const bool givesCheck = inCheck(q, q.side);
+            // Conservative late-move reduction: never reduce a checking move.
+            if (depth >= 3 && moveCount > 4 && !check && !givesCheck && p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP)) {
                 score = -negamax(q, depth - 2, -alpha - 1, -alpha, ply + 1);
                 if (score > alpha) score = -negamax(q, depth - 1, -beta, -alpha, ply + 1);
             } else {
@@ -787,12 +916,15 @@ public:
 
     SearchResult iterative(const Position& root, const SearchLimits& limits) {
         SearchResult result;
+        nodeLimit = limits.nodes;
         auto legal = legalMoves(root);
         if (legal.empty()) return result;
         Move previous = legal.front();
+        result.best = previous; // UCI must still return a legal move if stop arrives before depth 1 completes.
         const auto start = std::chrono::steady_clock::now();
         if (limits.movetimeMs > 0) {
-            deadline = start + std::chrono::milliseconds(std::max(10, limits.movetimeMs - 10));
+            const int reserve = std::max(1, std::min(50, limits.movetimeMs / 20));
+            deadline = start + std::chrono::milliseconds(std::max(1, limits.movetimeMs - reserve));
             hasDeadline = true;
         } else if (!limits.infinite) {
             const int remaining = root.side == 1 ? limits.wtime : limits.btime;
@@ -800,13 +932,14 @@ public:
             if (remaining >= 0) {
                 const int mtg = limits.movesToGo > 0 ? limits.movesToGo : 25;
                 int budget = remaining / std::max(8, mtg) + inc * 3 / 4;
-                budget = std::max(10, std::min(budget, std::max(10, remaining / 3)));
-                deadline = start + std::chrono::milliseconds(std::max(10, budget - 10));
+                budget = std::clamp(budget, 1, std::max(1, remaining / 3));
+                const int reserve = std::max(1, std::min(50, budget / 10));
+                deadline = start + std::chrono::milliseconds(std::max(1, budget - reserve));
                 hasDeadline = true;
             }
         }
 
-        const int depthLimit = limits.infinite ? 64 : std::max(1, std::min(64, limits.depth));
+        const int depthLimit = std::max(1, std::min(64, limits.depth));
         for (int depth = 1; depth <= depthLimit; ++depth) {
             if (stop.load(std::memory_order_relaxed)) break;
             auto moves = legalMoves(root);
@@ -847,9 +980,9 @@ public:
 
 struct EngineOptions {
     int gambitMaxMove = 20;
-    int gambitMinScore = -750;
-    int gambitOpportunityCost = 450;
-    int sacrificeSearchDepth = 3;
+    int gambitMinScore = -200;
+    int gambitOpportunityCost = 250;
+    int sacrificeSearchDepth = 5;
 };
 
 Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>& rootMoves,
@@ -858,6 +991,10 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
     Move best{};
     int bestScore = options.gambitMinScore - 1;
     int checkedCandidates = 0;
+    Searcher attackSearch(searcher.stop, searcher.tt, Mode::ATTACK, ownerColor);
+    attackSearch.deadline = searcher.deadline;
+    attackSearch.hasDeadline = searcher.hasDeadline;
+    if (searcher.nodeLimit > searcher.nodes) attackSearch.nodeLimit = searcher.nodeLimit - searcher.nodes;
     for (const Move& m : rootMoves) {
         if (searcher.shouldStop()) break;
         if (root.board[m.from] != makePiece(ownerColor, QUEEN)) continue;
@@ -868,17 +1005,15 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
         if (captures.empty()) continue;
         ++checkedCandidates;
         int worstForFotoday = INF;
-        const int depth = std::max(1, std::min(4, options.sacrificeSearchDepth));
+        const int depth = std::max(1, std::min(6, options.sacrificeSearchDepth));
+        const uint64_t attackNodesBefore = attackSearch.nodes;
         for (const Move& capture : captures) {
             if (searcher.shouldStop()) break;
             const Position afterCapture = makeMove(offered, capture);
-            Searcher attackSearch(searcher.stop, searcher.tt, Mode::ATTACK, ownerColor);
-            attackSearch.deadline = searcher.deadline;
-            attackSearch.hasDeadline = searcher.hasDeadline;
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
-            searcher.nodes += attackSearch.nodes;
             worstForFotoday = std::min(worstForFotoday, score);
         }
+        searcher.nodes += attackSearch.nodes - attackNodesBefore;
         const bool acceptablePosition = worstForFotoday >= options.gambitMinScore;
         const bool reasonableOpportunityCost = worstForFotoday + options.gambitOpportunityCost >= normalBestScore;
         if (!searcher.stop.load(std::memory_order_relaxed) && acceptablePosition && reasonableOpportunityCost && worstForFotoday > bestScore) {
@@ -910,14 +1045,19 @@ bool parseUciMove(const Position& p, const std::string& text, Move& move) {
 
 SearchLimits parseGo(const std::string& command) {
     SearchLimits limits;
-    limits.depth = 6;
+    limits.depth = 64;
     std::istringstream in(command);
     std::string token;
     in >> token;
     while (in >> token) {
         auto readInt = [&](int& value) { std::string v; if (in >> v) { try { value = std::stoi(v); } catch (...) {} } };
-        if (token == "depth") readInt(limits.depth);
+        if (token == "depth") { readInt(limits.depth); limits.depthSpecified = true; }
         else if (token == "movetime") readInt(limits.movetimeMs);
+        else if (token == "nodes") {
+            int value = 0;
+            readInt(value);
+            if (value > 0) limits.nodes = static_cast<uint64_t>(value);
+        }
         else if (token == "wtime") readInt(limits.wtime);
         else if (token == "btime") readInt(limits.btime);
         else if (token == "winc") readInt(limits.winc);
@@ -926,6 +1066,8 @@ SearchLimits parseGo(const std::string& command) {
         else if (token == "infinite") limits.infinite = true;
         else if (token == "ponder") limits.infinite = true;
     }
+    if (!limits.depthSpecified && limits.movetimeMs <= 0 && limits.nodes == 0 && limits.wtime < 0 && limits.btime < 0 && !limits.infinite)
+        limits.infinite = true;
     return limits;
 }
 
@@ -933,9 +1075,9 @@ void printUci() {
     std::cout << "id name Fotoday" << std::endl;
     std::cout << "id author The Royal Gambiteer project" << std::endl;
     std::cout << "option name GambitMaxMove type spin default 20 min 1 max 30" << std::endl;
-    std::cout << "option name GambitMinScore type spin default -750 min -1200 max -200" << std::endl;
-    std::cout << "option name GambitOpportunityCost type spin default 450 min 100 max 900" << std::endl;
-    std::cout << "option name SacrificeSearchDepth type spin default 3 min 1 max 4" << std::endl;
+    std::cout << "option name GambitMinScore type spin default -200 min -1200 max -50" << std::endl;
+    std::cout << "option name GambitOpportunityCost type spin default 250 min 50 max 900" << std::endl;
+    std::cout << "option name SacrificeSearchDepth type spin default 5 min 1 max 6" << std::endl;
     std::cout << "uciok" << std::endl;
 }
 
@@ -987,9 +1129,9 @@ int main() {
                 int value = 0;
                 try { value = std::stoi(rest.substr(valuePos + 7)); } catch (...) { value = 0; }
                 if (name == "GambitMaxMove") options.gambitMaxMove = std::clamp(value, 1, 30);
-                else if (name == "GambitMinScore") options.gambitMinScore = std::clamp(value, -1200, -200);
-                else if (name == "GambitOpportunityCost") options.gambitOpportunityCost = std::clamp(value, 100, 900);
-                else if (name == "SacrificeSearchDepth") options.sacrificeSearchDepth = std::clamp(value, 1, 4);
+                else if (name == "GambitMinScore") options.gambitMinScore = std::clamp(value, -1200, -50);
+                else if (name == "GambitOpportunityCost") options.gambitOpportunityCost = std::clamp(value, 50, 900);
+                else if (name == "SacrificeSearchDepth") options.sacrificeSearchDepth = std::clamp(value, 1, 6);
             }
         } else if (command == "position") {
             stopAndJoin();
