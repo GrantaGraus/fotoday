@@ -1102,13 +1102,22 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
         int worstForFotoday = INF;
         const int depth = std::max(1, std::min(6, options.sacrificeSearchDepth));
         const uint64_t attackNodesBefore = attackSearch.nodes;
+        bool allCapturesEvaluated = true;
         for (const Move& capture : captures) {
-            if (searcher.shouldStop()) break;
+            if (searcher.shouldStop() || attackSearch.shouldStop()) {
+                allCapturesEvaluated = false;
+                break;
+            }
             const Position afterCapture = makeMove(offered, capture);
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
+            if (attackSearch.budgetExhausted || searcher.stop.load(std::memory_order_relaxed)) {
+                allCapturesEvaluated = false;
+                break;
+            }
             worstForFotoday = std::min(worstForFotoday, score);
         }
         searcher.nodes += attackSearch.nodes - attackNodesBefore;
+        if (!allCapturesEvaluated) break; // Never approve a sacrifice on a partial tactical result.
         const bool acceptablePosition = worstForFotoday >= options.gambitMinScore;
         const bool reasonableOpportunityCost = worstForFotoday + options.gambitOpportunityCost >= normalBestScore;
         if (!searcher.stop.load(std::memory_order_relaxed) && acceptablePosition && reasonableOpportunityCost && worstForFotoday > bestScore) {
