@@ -830,9 +830,41 @@ public:
         });
     }
 
-    // The fifty-move claim is available at 100 halfmoves, but checkmate
-    // ends the game immediately and must take precedence over the draw.
-    bool fiftyMoveTerminal(const Position& p, int ply, int& score) const {
+    bool insufficientMaterial(const Position& p) const {
+        int minorCount = 0;
+        int knights = 0;
+        int bishops = 0;
+        int bishopColor = -1;
+        bool bishopsShareColor = true;
+        for (int square = 0; square < 64; ++square) {
+            const int piece = p.board[square];
+            if (piece == EMPTY || typeOf(piece) == KING) continue;
+            const int type = typeOf(piece);
+            if (type == PAWN || type == ROOK || type == QUEEN) return false;
+            if (type == KNIGHT) {
+                ++knights;
+                ++minorCount;
+            } else if (type == BISHOP) {
+                ++bishops;
+                ++minorCount;
+                const int color = (fileOf(square) + rankOf(square)) & 1;
+                if (bishopColor < 0) bishopColor = color;
+                else if (bishopColor != color) bishopsShareColor = false;
+            }
+        }
+        if (minorCount <= 1) return true;
+        // With bishops alone, if every bishop is confined to one square color,
+        // neither side can construct a legal mating position.
+        return knights == 0 && bishops > 0 && bishopsShareColor;
+    }
+
+    // Draw checks precede search; checkmate takes priority over the 50-move
+    // threshold because the game ends immediately when mate is delivered.
+    bool drawTerminal(const Position& p, int ply, int& score) const {
+        if (insufficientMaterial(p)) {
+            score = 0;
+            return true;
+        }
         if (p.halfmove < 100) return false;
         if (inCheck(p, p.side) && legalMoves(p).empty()) {
             score = -MATE + ply;
@@ -847,7 +879,7 @@ public:
         ++nodes;
         if (shouldStop()) return evaluate(p, mode, ownerColor);
         int terminalScore = 0;
-        if (fiftyMoveTerminal(p, ply, terminalScore)) return terminalScore;
+        if (drawTerminal(p, ply, terminalScore)) return terminalScore;
         if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         const bool check = inCheck(p, p.side);
         int stand = -INF;
@@ -878,7 +910,7 @@ public:
         selDepth = std::max(selDepth, ply);
         if (shouldStop()) return evaluate(p, mode, ownerColor);
         int terminalScore = 0;
-        if (fiftyMoveTerminal(p, ply, terminalScore)) return terminalScore;
+        if (drawTerminal(p, ply, terminalScore)) return terminalScore;
         if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         if (depth <= 0) return quiescence(p, alpha, beta, ply);
         ++nodes;
