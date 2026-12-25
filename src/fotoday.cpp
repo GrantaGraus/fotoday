@@ -180,7 +180,7 @@ int countAttackers(const Position& p, int target, int byColor, int* leastValue =
         const int f = tf + df, r = tr + dr;
         if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) {
             ++count;
-            if (leastValue) *leastValue = std::min(*leastValue, pieceValue(KING));
+            if (leastValue) *leastValue = std::min(*leastValue, 20000);
         }
     }
 
