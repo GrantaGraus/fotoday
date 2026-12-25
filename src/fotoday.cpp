@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace fotoday {
@@ -1002,13 +1003,38 @@ public:
     Move killers[MAX_PLY][2]{};
     int history[2][64][64]{};
     std::vector<uint64_t> repetitionStack;
+    std::unordered_map<uint64_t, int> repetitionCounts;
+    int repeatedPositionKeys = 0;
     bool repetitionDetected = false;
+    bool repetitionContextSensitive = false;
 
     Searcher(std::atomic<bool>& stopFlag, std::vector<TTEntry>& table, Mode m, int owner,
              const std::vector<Position>& gameHistory = {})
         : stop(stopFlag), tt(table), mode(m), ownerColor(owner) {
         repetitionStack.reserve(gameHistory.size() + MAX_PLY);
-        for (const Position& position : gameHistory) repetitionStack.push_back(hashPosition(position));
+        repetitionCounts.reserve(gameHistory.size() + MAX_PLY);
+        for (const Position& position : gameHistory) pushRepetitionKey(hashPosition(position));
+        repetitionContextSensitive = repeatedPositionKeys > 0;
+    }
+
+    void pushRepetitionKey(uint64_t key) {
+        repetitionStack.push_back(key);
+        int& count = repetitionCounts[key];
+        if (count == 1) {
+            ++repeatedPositionKeys;
+            repetitionContextSensitive = true;
+        }
+        ++count;
+    }
+
+    void popRepetitionKey() {
+        if (repetitionStack.empty()) return;
+        const uint64_t key = repetitionStack.back();
+        repetitionStack.pop_back();
+        auto it = repetitionCounts.find(key);
+        if (it == repetitionCounts.end()) return;
+        if (it->second == 2) --repeatedPositionKeys;
+        if (--it->second == 0) repetitionCounts.erase(it);
     }
 
     bool shouldStop() {
@@ -1091,11 +1117,8 @@ public:
 
     bool repetitionDraw(const Position& p, int ply, int& score) {
         const uint64_t key = hashPosition(p);
-        int occurrences = 0;
-        for (uint64_t prior : repetitionStack) {
-            if (prior == key && ++occurrences >= 3) break;
-        }
-        if (occurrences < 3) return false;
+        const auto found = repetitionCounts.find(key);
+        if (found == repetitionCounts.end() || found->second < 3) return false;
 
         repetitionDetected = true;
         if (inCheck(p, p.side) && legalMoves(p).empty()) score = -MATE + ply;
@@ -1104,17 +1127,17 @@ public:
     }
 
     int searchChild(const Position& child, int depth, int alpha, int beta, int ply) {
-        repetitionStack.push_back(hashPosition(child));
+        pushRepetitionKey(hashPosition(child));
         const int score = negamax(child, depth, alpha, beta, ply);
-        repetitionStack.pop_back();
+        popRepetitionKey();
         return score;
     }
 
     int searchQuiescenceChild(const Position& child, int alpha, int beta, int ply,
                               int quietChecksRemaining) {
-        repetitionStack.push_back(hashPosition(child));
+        pushRepetitionKey(hashPosition(child));
         const int score = quiescence(child, alpha, beta, ply, quietChecksRemaining);
-        repetitionStack.pop_back();
+        popRepetitionKey();
         return score;
     }
 
@@ -1173,7 +1196,7 @@ public:
         const uint64_t key = searchHash(p, mode, ownerColor);
         TTEntry& entry = tt[key & (TT_SIZE - 1)];
         Move ttMove{};
-        if (!repetitionDetected && entry.key == key) {
+        if (!repetitionContextSensitive && !repetitionDetected && entry.key == key) {
             ttMove = entry.best;
             if (entry.depth >= depth) {
                 const int ttScore = entry.score > MATE - 1000 ? entry.score - ply : entry.score < -MATE + 1000 ? entry.score + ply : entry.score;
@@ -1215,8 +1238,9 @@ public:
                 break;
             }
         }
-        if (!repetitionDetected && !stop.load(std::memory_order_relaxed) &&
-            !budgetExhausted && depth >= entry.depth) {
+        if (!repetitionContextSensitive && !repetitionDetected &&
+            !stop.load(std::memory_order_relaxed) && !budgetExhausted &&
+            depth >= entry.depth) {
             entry.key = key;
             entry.best = bestMove;
             entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
@@ -1235,7 +1259,7 @@ public:
         auto legal = legalMoves(root);
         if (legal.empty()) return result;
         if (repetitionStack.empty() || repetitionStack.back() != hashPosition(root)) {
-            repetitionStack.push_back(hashPosition(root));
+            pushRepetitionKey(hashPosition(root));
         }
         Move previous = legal.front();
         int rootDrawScore = 0;
@@ -1290,6 +1314,7 @@ public:
         for (int depth = 1; depth <= depthLimit; ++depth) {
             if (stop.load(std::memory_order_relaxed)) break;
             repetitionDetected = false;
+            repetitionContextSensitive = repeatedPositionKeys > 0;
             auto moves = legalMoves(root);
             orderMoves(root, moves, previous, 0);
             int alpha = -INF, beta = INF, bestScore = -INF;
@@ -1354,6 +1379,9 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
     int checkedCandidates = 0;
     Searcher attackSearch(searcher.stop, searcher.tt, Mode::ATTACK, ownerColor);
     attackSearch.repetitionStack = searcher.repetitionStack;
+    attackSearch.repetitionCounts = searcher.repetitionCounts;
+    attackSearch.repeatedPositionKeys = searcher.repeatedPositionKeys;
+    attackSearch.repetitionContextSensitive = searcher.repetitionContextSensitive;
     attackSearch.deadline = searcher.deadline;
     attackSearch.hasDeadline = searcher.hasDeadline;
     if (searcher.nodeLimit > searcher.nodes) attackSearch.nodeLimit = searcher.nodeLimit - searcher.nodes;
@@ -1376,9 +1404,9 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
                 break;
             }
             const Position afterCapture = makeMove(offered, capture);
-            attackSearch.repetitionStack.push_back(hashPosition(offered));
+            attackSearch.pushRepetitionKey(hashPosition(offered));
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
-            attackSearch.repetitionStack.pop_back();
+            attackSearch.popRepetitionKey();
             if (attackSearch.budgetExhausted || searcher.stop.load(std::memory_order_relaxed)) {
                 allCapturesEvaluated = false;
                 break;
