@@ -28,7 +28,7 @@ try:
     read_until("uciok")
 
     invalid_fens = [
-        "P3k3/8/8/8/8/8/8/4K3 w - - 0 1",   # pawn on first rank
+        "P3k3/8/8/8/8/8/8/4K3 w - - 0 1",   # pawn on eighth rank\n        "4k3/8/8/8/8/8/8/P3K3 w - - 0 1",   # pawn on first rank
         "4k2k/8/8/8/8/8/8/4K3 w - - 0 1",   # duplicate black king
         "4k3/44/8/8/8/8/8/4K3 w - - 0 1",   # adjacent empty-square counts
         "4k3/8/8/8/8/8/8/4K3 w KK - 0 1",  # duplicate castling right
@@ -37,7 +37,7 @@ try:
         "4k3/8/8/8/8/8/8/4K3 w - e6 0 1",  # missing pawn behind EP square
         "4k3/8/8/8/8/8/8/4K3 w - - 0 0",   # invalid fullmove counter
         "4k3/8/8/8/8/8/8/4K3 w - - 0 1 extra", # extra FEN field
-        "8/8/8/8/8/8/8/4K2k w - - 0 1",    # adjacent kings
+        "8/8/8/8/8/8/8/4Kk2 w - - 0 1",    # adjacent kings
     ]
     for fen in invalid_fens:
         send("position fen " + fen)
