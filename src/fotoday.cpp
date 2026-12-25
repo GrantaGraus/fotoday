@@ -824,10 +824,25 @@ public:
         });
     }
 
+    // The fifty-move claim is available at 100 halfmoves, but checkmate
+    // ends the game immediately and must take precedence over the draw.
+    bool fiftyMoveTerminal(const Position& p, int ply, int& score) const {
+        if (p.halfmove < 100) return false;
+        if (inCheck(p, p.side) && legalMoves(p).empty()) {
+            score = -MATE + ply;
+        } else {
+            score = 0;
+        }
+        return true;
+    }
+
     int quiescence(const Position& p, int alpha, int beta, int ply) {
         selDepth = std::max(selDepth, ply);
         ++nodes;
-        if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
+        if (shouldStop()) return evaluate(p, mode, ownerColor);
+        int terminalScore = 0;
+        if (fiftyMoveTerminal(p, ply, terminalScore)) return terminalScore;
+        if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         const bool check = inCheck(p, p.side);
         int stand = -INF;
         if (!check) {
@@ -855,8 +870,10 @@ public:
 
     int negamax(const Position& p, int depth, int alpha, int beta, int ply) {
         selDepth = std::max(selDepth, ply);
-        if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
-        if (p.halfmove >= 100) return 0;
+        if (shouldStop()) return evaluate(p, mode, ownerColor);
+        int terminalScore = 0;
+        if (fiftyMoveTerminal(p, ply, terminalScore)) return terminalScore;
+        if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         if (depth <= 0) return quiescence(p, alpha, beta, ply);
         ++nodes;
         const int originalAlpha = alpha;
@@ -904,7 +921,7 @@ public:
                 break;
             }
         }
-        if (!stop.load(std::memory_order_relaxed)) {
+        if (!stop.load(std::memory_order_relaxed) && (entry.key != key || depth >= entry.depth)) {
             entry.key = key;
             entry.best = bestMove;
             entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
