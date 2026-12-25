@@ -1,0 +1,25 @@
+name: Build and test
+
+on:
+  push:
+    branches:
+      - main
+      - "development/**"
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux C++17 build and regression suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Build
+        run: make clean && make -j2
+
+      - name: Run regression suite
+        run: make test

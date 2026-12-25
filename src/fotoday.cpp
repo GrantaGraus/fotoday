@@ -428,12 +428,15 @@ struct GameInput {
 };
 
 bool parsePositionCommand(const std::string& command, GameInput& game, std::string& error) {
+    // Parse into a temporary game so malformed FEN or move history cannot
+    // leave the live engine position partially updated.
+    GameInput parsed;
     std::istringstream in(command);
     std::string token;
     in >> token; // position
     if (!(in >> token)) { error = "Missing position argument"; return false; }
     if (token == "startpos") {
-        if (!parseFen(START_FEN, game.start, error)) return false;
+        if (!parseFen(START_FEN, parsed.start, error)) return false;
     } else if (token == "fen") {
         std::string fen, part;
         for (int i = 0; i < 6; ++i) {
@@ -441,22 +444,25 @@ bool parsePositionCommand(const std::string& command, GameInput& game, std::stri
             if (i) fen += ' ';
             fen += part;
         }
-        if (!parseFen(fen, game.start, error)) return false;
+        if (!parseFen(fen, parsed.start, error)) return false;
     } else {
         error = "Expected 'startpos' or 'fen'";
         return false;
     }
-    game.current = game.start;
-    game.moves.clear();
-    if (!(in >> token)) return true;
+    parsed.current = parsed.start;
+    if (!(in >> token)) {
+        game = parsed;
+        return true;
+    }
     if (token != "moves") { error = "Unexpected token after position"; return false; }
     while (in >> token) {
-        const auto legal = legalMoves(game.current);
+        const auto legal = legalMoves(parsed.current);
         auto it = std::find_if(legal.begin(), legal.end(), [&](const Move& m) { return moveToUci(m) == token; });
         if (it == legal.end()) { error = "Illegal move in position history: " + token; return false; }
-        game.moves.push_back(*it);
-        game.current = makeMove(game.current, *it);
+        parsed.moves.push_back(*it);
+        parsed.current = makeMove(parsed.current, *it);
     }
+    game = parsed;
     return true;
 }
 
@@ -554,6 +560,19 @@ GameModeState inferMode(const GameInput& game, int ownerColor, int maxMoves) {
         if (state.mode == Mode::HUNT && state.ownMoves >= maxMoves && !state.pendingOffer) state.mode = Mode::FORTRESS;
     }
     return state;
+}
+
+// Preserve the phase when a GUI supplies only a current FEN instead of the
+// complete move history. Once an offered queen's opponent has moved, the
+// queen's presence distinguishes a declined offer from an accepted one.
+void advanceModeFromPosition(GameModeState& state, const Position& position, int ownerColor) {
+    if (state.mode != Mode::HUNT || !state.pendingOffer || ownerColor == 0) return;
+    if (position.side != ownerColor) return; // The opponent has not replied yet.
+    const bool queenSurvived = state.pendingSquare >= 0 && state.pendingSquare < 64 &&
+        position.board[state.pendingSquare] == makePiece(ownerColor, QUEEN);
+    state.mode = queenSurvived ? Mode::FORTRESS : Mode::ATTACK;
+    state.pendingOffer = false;
+    state.pendingSquare = -1;
 }
 
 int pieceValue(int type) {
@@ -662,17 +681,22 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
     // Threat accounting is deliberately conservative.  It does not replace
     // tactical search, but discourages leaving valuable pieces en prise.
     int fortressRisk[2] = {0, 0};
-    int protectedCount[2] = {0, 0};
+    int defendedMaterial[2] = {0, 0};
+    int looseMaterial[2] = {0, 0};
     for (int sq = 0; sq < 64; ++sq) {
         const int pc = p.board[sq];
         if (!pc || typeOf(pc) == KING) continue;
         const int color = colorOf(pc);
         const int idx = color == 1 ? 0 : 1;
+        const int value = pieceValue(typeOf(pc));
         const int attackers = countAttackers(p, sq, -color);
         const int defenders = countAttackers(p, sq, color);
-        if (defenders > 0) ++protectedCount[idx];
+        if (defenders > 0) {
+            defendedMaterial[idx] += value;
+        } else {
+            looseMaterial[idx] += value;
+        }
         if (attackers > 0) {
-            const int value = pieceValue(typeOf(pc));
             int penalty = defenders == 0 ? value * 35 / 100 : (attackers >= defenders ? value * 10 / 100 : value * 4 / 100);
             if (typeOf(pc) == QUEEN) penalty += defenders == 0 ? 260 : 65;
             fortressRisk[idx] += penalty;
@@ -684,6 +708,7 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         const int enemy = -ownerColor;
         if (mode == Mode::ATTACK) {
             int pressure = 0, kingZone = 0, active = 0, attackedTargets = 0;
+            int favorableTargets = 0, majorTargets = 0;
             for (int sq = 0; sq < 64; ++sq) {
                 const int pc = p.board[sq];
                 if (colorOf(pc) == enemy && typeOf(pc) != KING) {
@@ -692,9 +717,21 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
                         ++attackedTargets;
                         const int defenders = countAttackers(p, sq, enemy);
                         const int val = pieceValue(typeOf(pc));
-                        pressure += 10 + std::min(24, val / 45);
-                        if (attackers > defenders) pressure += 12;
-                        if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) pressure += 8;
+                        // Reward pressure on every enemy piece, but strongly prefer
+                        // threats that cannot be comfortably met by an equal number
+                        // of defenders. High-value targets deserve extra attention.
+                        pressure += 14 + std::min(30, val / 32);
+                        if (attackers > defenders) {
+                            ++favorableTargets;
+                            pressure += 28 + std::min(44, val / 18);
+                        } else if (attackers == defenders) {
+                            pressure += 9;
+                        }
+                        if (attackers >= 2) pressure += 10;
+                        if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) {
+                            ++majorTargets;
+                            pressure += 12;
+                        }
                     }
                 }
                 if (colorOf(pc) == ownerColor && typeOf(pc) != PAWN &&
@@ -707,8 +744,10 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
                     if (f >= 0 && f < 8 && r >= 0 && r < 8 && countAttackers(p, r * 8 + f, ownerColor) > 0) ++kingZone;
                 }
             }
-            if (inCheck(p, enemy)) pressure += 75;
-            score += ownerColor * (pressure + attackedTargets * 8 + std::min(active, 5) * 14 + std::min(kingZone, 10) * 8);
+            if (inCheck(p, enemy)) pressure += 90;
+            score += ownerColor * (pressure + attackedTargets * 10 + favorableTargets * 14 +
+                                   majorTargets * 8 + std::min(active, 5) * 14 +
+                                   std::min(kingZone, 10) * 8);
         } else if (mode == Mode::FORTRESS) {
             // Fortress values defended structure and penalizes loose material,
             // with an extra premium on keeping the queen out of immediate danger.
@@ -719,7 +758,13 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
                     queenThreat = countAttackers(p, sq, ownerColor) > 0 ? 100 : 300;
                 }
             }
-            score += ownerColor * (protectedCount[ownerIdx] * 5 - fortressRisk[ownerIdx] / 3 - queenThreat);
+            // Reward material that is actively defended, penalize unsupported
+            // pieces even before an attack lands, and heavily discourage
+            // attacked pieces whose support cannot match the pressure.
+            score += ownerColor * (defendedMaterial[ownerIdx] / 18
+                                   - looseMaterial[ownerIdx] / 28
+                                   - fortressRisk[ownerIdx] / 2
+                                   - queenThreat);
             const int ks = kingSquare(p, ownerColor);
             if (ks >= 0) {
                 for (int df = -2; df <= 2; ++df) {
@@ -765,8 +810,21 @@ struct SearchLimits {
     bool infinite = false;
 };
 
+struct EngineOptions {
+    int gambitMaxMove = 20;
+    int gambitMinScore = -200;
+    int gambitOpportunityCost = 250;
+    int sacrificeSearchDepth = 5;
+};
+
+class Searcher;
+Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>& rootMoves,
+                                  int ownerColor, int normalBestScore,
+                                  Searcher& searcher, const EngineOptions& options);
+
 struct SearchResult {
     Move best{};
+    Move queenOffer{};
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;
@@ -783,6 +841,7 @@ public:
     bool hasDeadline = false;
     uint64_t nodes = 0;
     uint64_t nodeLimit = 0;
+    bool budgetExhausted = false;
     int selDepth = 0;
     Move killers[MAX_PLY][2]{};
     int history[2][64][64]{};
@@ -793,11 +852,11 @@ public:
     bool shouldStop() {
         if (stop.load(std::memory_order_relaxed)) return true;
         if (nodeLimit > 0 && nodes >= nodeLimit) {
-            stop.store(true, std::memory_order_relaxed);
+            budgetExhausted = true;
             return true;
         }
         if ((nodes & 255ULL) == 0 && hasDeadline && std::chrono::steady_clock::now() >= deadline) {
-            stop.store(true, std::memory_order_relaxed);
+            budgetExhausted = true;
             return true;
         }
         return false;
@@ -824,10 +883,57 @@ public:
         });
     }
 
+    bool insufficientMaterial(const Position& p) const {
+        int minorCount = 0;
+        int knights = 0;
+        int bishops = 0;
+        int bishopColor = -1;
+        bool bishopsShareColor = true;
+        for (int square = 0; square < 64; ++square) {
+            const int piece = p.board[square];
+            if (piece == EMPTY || typeOf(piece) == KING) continue;
+            const int type = typeOf(piece);
+            if (type == PAWN || type == ROOK || type == QUEEN) return false;
+            if (type == KNIGHT) {
+                ++knights;
+                ++minorCount;
+            } else if (type == BISHOP) {
+                ++bishops;
+                ++minorCount;
+                const int color = (fileOf(square) + rankOf(square)) & 1;
+                if (bishopColor < 0) bishopColor = color;
+                else if (bishopColor != color) bishopsShareColor = false;
+            }
+        }
+        if (minorCount <= 1) return true;
+        // With bishops alone, if every bishop is confined to one square color,
+        // neither side can construct a legal mating position.
+        return knights == 0 && bishops > 0 && bishopsShareColor;
+    }
+
+    // Draw checks precede search; checkmate takes priority over the 50-move
+    // threshold because the game ends immediately when mate is delivered.
+    bool drawTerminal(const Position& p, int ply, int& score) const {
+        if (insufficientMaterial(p)) {
+            score = 0;
+            return true;
+        }
+        if (p.halfmove < 100) return false;
+        if (inCheck(p, p.side) && legalMoves(p).empty()) {
+            score = -MATE + ply;
+        } else {
+            score = 0;
+        }
+        return true;
+    }
+
     int quiescence(const Position& p, int alpha, int beta, int ply) {
         selDepth = std::max(selDepth, ply);
         ++nodes;
-        if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
+        if (shouldStop()) return evaluate(p, mode, ownerColor);
+        int terminalScore = 0;
+        if (drawTerminal(p, ply, terminalScore)) return terminalScore;
+        if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         const bool check = inCheck(p, p.side);
         int stand = -INF;
         if (!check) {
@@ -855,8 +961,10 @@ public:
 
     int negamax(const Position& p, int depth, int alpha, int beta, int ply) {
         selDepth = std::max(selDepth, ply);
-        if (shouldStop() || ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
-        if (p.halfmove >= 100) return 0;
+        if (shouldStop()) return evaluate(p, mode, ownerColor);
+        int terminalScore = 0;
+        if (drawTerminal(p, ply, terminalScore)) return terminalScore;
+        if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         if (depth <= 0) return quiescence(p, alpha, beta, ply);
         ++nodes;
         const int originalAlpha = alpha;
@@ -897,14 +1005,15 @@ public:
             if (score > bestScore) { bestScore = score; bestMove = m; }
             if (score > alpha) alpha = score;
             if (alpha >= beta) {
-                if (p.board[m.to] == EMPTY && !m.promo && ply < MAX_PLY) {
+                if (p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP) && ply < MAX_PLY) {
                     if (!(m == killers[ply][0])) { killers[ply][1] = killers[ply][0]; killers[ply][0] = m; }
-                    history[p.side == 1 ? 0 : 1][m.from][m.to] += depth * depth;
+                    int& historyScore = history[p.side == 1 ? 0 : 1][m.from][m.to];
+                    historyScore = std::min(500'000, historyScore + depth * depth);
                 }
                 break;
             }
         }
-        if (!stop.load(std::memory_order_relaxed)) {
+        if (!stop.load(std::memory_order_relaxed) && !budgetExhausted && depth >= entry.depth) {
             entry.key = key;
             entry.best = bestMove;
             entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
@@ -914,8 +1023,11 @@ public:
         return bestScore;
     }
 
-    SearchResult iterative(const Position& root, const SearchLimits& limits) {
+    SearchResult iterative(const Position& root, const SearchLimits& limits,
+                            const EngineOptions* gambitOptions = nullptr,
+                            bool allowGambit = false) {
         SearchResult result;
+        budgetExhausted = false;
         nodeLimit = limits.nodes;
         auto legal = legalMoves(root);
         if (legal.empty()) return result;
@@ -939,6 +1051,23 @@ public:
             }
         }
 
+        // Gambit Hunt must retain enough of the UCI budget to examine actual
+        // queen offers after the normal search has found its baseline move.
+        const auto finalDeadline = deadline;
+        const bool finalHasDeadline = hasDeadline;
+        if (mode == Mode::HUNT) {
+            if (limits.nodes > 0) {
+                nodeLimit = std::max<uint64_t>(1, limits.nodes - limits.nodes / 4);
+            }
+            if (hasDeadline) {
+                const auto available = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - start).count();
+                if (available >= 8) {
+                    const auto reserve = std::max<long long>(2, available / 4);
+                    deadline -= std::chrono::milliseconds(reserve);
+                }
+            }
+        }
+
         const int depthLimit = std::max(1, std::min(64, limits.depth));
         for (int depth = 1; depth <= depthLimit; ++depth) {
             if (stop.load(std::memory_order_relaxed)) break;
@@ -953,7 +1082,7 @@ public:
                 if (score > bestScore) { bestScore = score; bestMove = m; }
                 if (score > alpha) alpha = score;
             }
-            if (stop.load(std::memory_order_relaxed)) break;
+            if (stop.load(std::memory_order_relaxed) || budgetExhausted) break;
             previous = bestMove;
             result.best = bestMove;
             result.score = bestScore;
@@ -965,7 +1094,28 @@ public:
                       << " nodes " << nodes
                       << " time " << result.elapsedMs
                       << " pv " << moveToUci(bestMove) << std::endl;
+
+            const bool unboundedSearch = limits.infinite ||
+                (!limits.depthSpecified && limits.movetimeMs <= 0 && limits.nodes == 0 &&
+                 limits.wtime < 0 && limits.btime < 0);
+            if (mode == Mode::HUNT && allowGambit && gambitOptions && unboundedSearch &&
+                result.queenOffer.from < 0 && depth >= 2 && depth % 4 == 0) {
+                // An unbounded UCI search may not return until stop. Periodically
+                // inspect queen offers so Gambit Hunt is not bypassed forever.
+                // Once a qualifying offer is found, preserve it for the eventual
+                // bestmove instead of risking its loss to an interrupted later scan.
+                result.queenOffer = findReasonableQueenSacrifice(
+                    root, moves, ownerColor, bestScore, *this, *gambitOptions);
+                result.nodes = nodes;
+            }
             if (std::abs(bestScore) > MATE - 1000) break;
+        }
+        if (mode == Mode::HUNT) {
+            // Restore the full remaining budget for the queen-offer evaluation.
+            nodeLimit = limits.nodes;
+            deadline = finalDeadline;
+            hasDeadline = finalHasDeadline;
+            budgetExhausted = false;
         }
         return result;
     }
@@ -976,13 +1126,6 @@ public:
         const int score = negamax(afterCapture, depth, -INF, INF, 0);
         return score;
     }
-};
-
-struct EngineOptions {
-    int gambitMaxMove = 20;
-    int gambitMinScore = -200;
-    int gambitOpportunityCost = 250;
-    int sacrificeSearchDepth = 5;
 };
 
 Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>& rootMoves,
@@ -1007,13 +1150,22 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
         int worstForFotoday = INF;
         const int depth = std::max(1, std::min(6, options.sacrificeSearchDepth));
         const uint64_t attackNodesBefore = attackSearch.nodes;
+        bool allCapturesEvaluated = true;
         for (const Move& capture : captures) {
-            if (searcher.shouldStop()) break;
+            if (searcher.shouldStop() || attackSearch.shouldStop()) {
+                allCapturesEvaluated = false;
+                break;
+            }
             const Position afterCapture = makeMove(offered, capture);
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
+            if (attackSearch.budgetExhausted || searcher.stop.load(std::memory_order_relaxed)) {
+                allCapturesEvaluated = false;
+                break;
+            }
             worstForFotoday = std::min(worstForFotoday, score);
         }
         searcher.nodes += attackSearch.nodes - attackNodesBefore;
+        if (!allCapturesEvaluated) break; // Never approve a sacrifice on a partial tactical result.
         const bool acceptablePosition = worstForFotoday >= options.gambitMinScore;
         const bool reasonableOpportunityCost = worstForFotoday + options.gambitOpportunityCost >= normalBestScore;
         if (!searcher.stop.load(std::memory_order_relaxed) && acceptablePosition && reasonableOpportunityCost && worstForFotoday > bestScore) {
@@ -1094,6 +1246,8 @@ int main() {
     std::atomic<bool> stopFlag{false};
     std::thread worker;
     int ownerColor = 0;
+    GameModeState sessionMode;
+    bool sessionModeValid = false;
     bool quit = false;
 
     auto stopAndJoin = [&]() {
@@ -1117,6 +1271,8 @@ int main() {
             stopFlag.store(false, std::memory_order_relaxed);
             std::fill(tt.begin(), tt.end(), TTEntry{});
             ownerColor = 0;
+            sessionMode = GameModeState{};
+            sessionModeValid = false;
             game = GameInput{initial, initial, {}};
         } else if (command == "setoption") {
             stopAndJoin();
@@ -1138,6 +1294,22 @@ int main() {
             stopFlag.store(false, std::memory_order_relaxed);
             if (!parsePositionCommand(line, game, error)) {
                 std::cout << "info string position error: " << error << std::endl;
+            } else if (sessionModeValid) {
+                if (ownerColor != 0 && !game.moves.empty() && sessionMode.mode == Mode::HUNT) {
+                    const GameModeState historyMode = inferMode(game, ownerColor, options.gambitMaxMove);
+                    const int movesAlreadyCompleted = sessionMode.ownMoves;
+                    if (historyMode.mode != Mode::HUNT) {
+                        sessionMode = historyMode;
+                        sessionMode.ownMoves = std::max(sessionMode.ownMoves, movesAlreadyCompleted);
+                    } else {
+                        sessionMode.ownMoves = std::max(sessionMode.ownMoves, historyMode.ownMoves);
+                        if (historyMode.pendingOffer) {
+                            sessionMode.pendingOffer = true;
+                            sessionMode.pendingSquare = historyMode.pendingSquare;
+                        }
+                    }
+                }
+                advanceModeFromPosition(sessionMode, game.current, ownerColor);
             }
         } else if (command == "go") {
             stopAndJoin();
@@ -1147,22 +1319,53 @@ int main() {
             const EngineOptions optionsCopy = options;
             if (ownerColor == 0) ownerColor = game.current.side;
             const int ownerCopy = ownerColor;
-            const GameModeState modeState = inferMode(gameCopy, ownerCopy, optionsCopy.gambitMaxMove);
+            if (!sessionModeValid) {
+                sessionMode = inferMode(gameCopy, ownerCopy, optionsCopy.gambitMaxMove);
+                sessionModeValid = true;
+            }
+            const GameModeState modeState = sessionMode;
             const Position root = game.current;
             worker = std::thread([&, root, gameCopy, limits, optionsCopy, ownerCopy, modeState]() {
                 Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy);
-                SearchResult result = searcher.iterative(root, limits);
+                const bool allowGambit = modeState.mode == Mode::HUNT &&
+                    modeState.ownMoves < optionsCopy.gambitMaxMove;
+                SearchResult result = searcher.iterative(root, limits, &optionsCopy, allowGambit);
                 Move selected = result.best;
-                if (modeState.mode == Mode::HUNT && modeState.ownMoves < optionsCopy.gambitMaxMove && !stopFlag.load(std::memory_order_relaxed)) {
+                bool deliberateQueenOffer = false;
+                if (result.queenOffer.from >= 0) {
+                    selected = result.queenOffer;
+                    deliberateQueenOffer = true;
+                } else if (allowGambit && !stopFlag.load(std::memory_order_relaxed)) {
                     const auto rootMoves = legalMoves(root);
                     const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
                     if (gambit.from >= 0) {
                         selected = gambit;
-                        std::cout << "info string mode remains GAMBIT_HUNT until the opponent responds" << std::endl;
+                        deliberateQueenOffer = true;
+                        std::cout << "info string Fotoday found a queen offer; awaiting the opponent's response" << std::endl;
                     }
                 }
-                std::cout << "info string Fotoday mode " << modeName(modeState.mode)
-                          << "; own moves completed " << modeState.ownMoves << std::endl;
+
+                GameModeState nextMode = modeState;
+                if (nextMode.mode == Mode::HUNT && selected.from >= 0 && selected.to >= 0) {
+                    ++nextMode.ownMoves;
+                    if (deliberateQueenOffer) {
+                        const Position afterMove = makeMove(root, selected);
+                        int offeredQueenSquare = -1;
+                        if (root.board[selected.from] == makePiece(ownerCopy, QUEEN) &&
+                            queenCanBeCaptured(afterMove, ownerCopy, &offeredQueenSquare)) {
+                            nextMode.pendingOffer = true;
+                            nextMode.pendingSquare = offeredQueenSquare;
+                        }
+                    }
+                    if (nextMode.ownMoves >= optionsCopy.gambitMaxMove && !nextMode.pendingOffer) {
+                        nextMode.mode = Mode::FORTRESS;
+                    }
+                }
+                sessionMode = nextMode;
+                sessionModeValid = true;
+
+                std::cout << "info string Fotoday mode " << modeName(nextMode.mode)
+                          << "; own moves completed " << nextMode.ownMoves << std::endl;
                 std::cout << "bestmove " << moveToUci(selected) << std::endl;
             });
         } else if (command == "stop") {
