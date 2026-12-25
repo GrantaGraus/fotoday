@@ -638,6 +638,29 @@ uint64_t hashPosition(const Position& p) {
     return h;
 }
 
+// FIDE position identity includes an en-passant right only when an en-passant
+// capture is actually legal. A pinned pawn does not make the right actionable.
+bool hasLegalEnPassantCapture(const Position& p) {
+    if (p.ep < 0) return false;
+    const int sourceRank = rankOf(p.ep) - p.side;
+    for (int df : {-1, 1}) {
+        const int sourceFile = fileOf(p.ep) + df;
+        if (sourceFile < 0 || sourceFile >= 8 || sourceRank < 0 || sourceRank >= 8) continue;
+        const int from = sourceRank * 8 + sourceFile;
+        if (p.board[from] != makePiece(p.side, PAWN)) continue;
+        const Position after = makeMove(p, Move{from, p.ep, 0, FLAG_EP});
+        if (!inCheck(after, p.side)) return true;
+    }
+    return false;
+}
+
+uint64_t repetitionHash(const Position& p) {
+    if (p.ep < 0 || hasLegalEnPassantCapture(p)) return hashPosition(p);
+    Position normalized = p;
+    normalized.ep = -1;
+    return hashPosition(normalized);
+}
+
 enum class Mode { HUNT, ATTACK, FORTRESS };
 const char* modeName(Mode m) {
     switch (m) { case Mode::HUNT: return "GAMBIT_HUNT"; case Mode::ATTACK: return "ROYAL_ATTACK"; case Mode::FORTRESS: return "ROYAL_FORTRESS"; }
@@ -1013,7 +1036,7 @@ public:
         : stop(stopFlag), tt(table), mode(m), ownerColor(owner) {
         repetitionStack.reserve(gameHistory.size() + MAX_PLY);
         repetitionCounts.reserve(gameHistory.size() + MAX_PLY);
-        for (const Position& position : gameHistory) pushRepetitionKey(hashPosition(position));
+        for (const Position& position : gameHistory) pushRepetitionKey(repetitionHash(position));
         repetitionContextSensitive = repeatedPositionKeys > 0;
     }
 
@@ -1116,7 +1139,7 @@ public:
     }
 
     bool repetitionDraw(const Position& p, int ply, int& score) {
-        const uint64_t key = hashPosition(p);
+        const uint64_t key = repetitionHash(p);
         const auto found = repetitionCounts.find(key);
         if (found == repetitionCounts.end() || found->second < 3) return false;
 
@@ -1127,7 +1150,7 @@ public:
     }
 
     int searchChild(const Position& child, int depth, int alpha, int beta, int ply) {
-        pushRepetitionKey(hashPosition(child));
+        pushRepetitionKey(repetitionHash(child));
         const int score = negamax(child, depth, alpha, beta, ply);
         popRepetitionKey();
         return score;
@@ -1258,8 +1281,8 @@ public:
         nodeLimit = limits.nodes;
         auto legal = legalMoves(root);
         if (legal.empty()) return result;
-        if (repetitionStack.empty() || repetitionStack.back() != hashPosition(root)) {
-            pushRepetitionKey(hashPosition(root));
+        if (repetitionStack.empty() || repetitionStack.back() != repetitionHash(root)) {
+            pushRepetitionKey(repetitionHash(root));
         }
         Move previous = legal.front();
         int rootDrawScore = 0;
@@ -1404,7 +1427,7 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
                 break;
             }
             const Position afterCapture = makeMove(offered, capture);
-            attackSearch.pushRepetitionKey(hashPosition(offered));
+            attackSearch.pushRepetitionKey(repetitionHash(offered));
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
             attackSearch.popRepetitionKey();
             if (attackSearch.budgetExhausted || searcher.stop.load(std::memory_order_relaxed)) {
