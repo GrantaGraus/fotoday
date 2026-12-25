@@ -921,7 +921,7 @@ public:
                 break;
             }
         }
-        if (!stop.load(std::memory_order_relaxed) && (entry.key != key || depth >= entry.depth)) {
+        if (!stop.load(std::memory_order_relaxed) && depth >= entry.depth) {
             entry.key = key;
             entry.best = bestMove;
             entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
