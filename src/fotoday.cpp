@@ -1242,7 +1242,7 @@ int main() {
                 }
 
                 GameModeState nextMode = modeState;
-                if (nextMode.mode == Mode::HUNT) {
+                if (nextMode.mode == Mode::HUNT && selected.from >= 0 && selected.to >= 0) {
                     ++nextMode.ownMoves;
                     const Position afterMove = makeMove(root, selected);
                     int offeredQueenSquare = -1;
