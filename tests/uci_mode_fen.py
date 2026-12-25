@@ -50,6 +50,26 @@ def check_fen_only_transition(reply_fen, expected_mode):
                 f"Expected persistent {expected_mode} from a FEN-only update; "
                 f"got:\n{followup}"
             )
+
+        # Further FEN-only updates must not send the phase back to Gambit Hunt.
+        send(p, "position fen " + reply_fen)
+        send(p, "go depth 1")
+        later = read_until(p, "bestmove ")
+        if expected_mode not in later:
+            raise AssertionError(
+                f"{expected_mode} must remain locked for the rest of the game; "
+                f"got:\n{later}"
+            )
+
+        # A new game is the only normal reset back to Gambit Hunt.
+        send(p, "ucinewgame")
+        send(p, "position startpos")
+        send(p, "go depth 1")
+        fresh = read_until(p, "bestmove ")
+        if "GAMBIT_HUNT" not in fresh:
+            raise AssertionError(
+                f"ucinewgame should reset the strategy phase; got:\n{fresh}"
+            )
     finally:
         try:
             send(p, "quit")
