@@ -1,0 +1,105 @@
+name: Release builds
+
+on:
+  push:
+    branches: [main, rating-prep]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: Linux x86-64 build and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run regression suite
+        run: |
+          make clean
+          make -j2
+          make test
+      - name: Package Linux release
+        shell: bash
+        run: |
+          mkdir -p package
+          cp fotoday LICENSE README.md package/
+          printf '%s\n' 'Platform: Linux x86-64' 'Flags: -std=c++17 -O3 -pthread -Wall -Wextra -Wpedantic' > package/BUILD-INFO.txt
+          tar -czf fotoday-linux-x86_64.tar.gz -C package .
+          sha256sum fotoday-linux-x86_64.tar.gz > fotoday-linux-x86_64.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fotoday-linux-x86_64
+          path: |
+            fotoday-linux-x86_64.tar.gz
+            fotoday-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  windows:
+    name: Windows x86-64 release builds
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MinGW-w64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: mingw-w64-ucrt-x86_64-gcc zip
+      - name: Build baseline and AVX2 executables
+        shell: msys2 {0}
+        run: |
+          g++ -std=c++17 -O3 -DNDEBUG -pthread -static -static-libgcc -static-libstdc++ src/fotoday.cpp -o fotoday.exe
+          printf 'uci\nisready\nquit\n' | ./fotoday.exe > uci-baseline.txt
+          grep -q '^uciok$' uci-baseline.txt
+          grep -q '^readyok$' uci-baseline.txt
+          mkdir -p package-baseline
+          cp fotoday.exe README.md LICENSE package-baseline/
+          printf '%s\n' 'Platform: Windows x86-64' 'Variant: baseline' 'Compiler: MinGW-w64 UCRT64 GCC' 'Flags: -std=c++17 -O3 -DNDEBUG -pthread -static -static-libgcc -static-libstdc++' > package-baseline/BUILD-INFO.txt
+          sha256sum package-baseline/fotoday.exe > package-baseline/SHA256SUMS.txt
+          (cd package-baseline && zip -r ../fotoday-windows-x86_64-baseline.zip .)
+
+          g++ -std=c++17 -O3 -DNDEBUG -pthread -static -static-libgcc -static-libstdc++ -mavx2 src/fotoday.cpp -o fotoday-avx2.exe
+          printf 'uci\nisready\nquit\n' | ./fotoday-avx2.exe > uci-avx2.txt
+          grep -q '^uciok$' uci-avx2.txt
+          grep -q '^readyok$' uci-avx2.txt
+          mkdir -p package-avx2
+          cp fotoday-avx2.exe package-avx2/fotoday.exe
+          cp README.md LICENSE package-avx2/
+          printf '%s\n' 'Platform: Windows x86-64' 'Variant: AVX2 (requires an AVX2-capable CPU)' 'Compiler: MinGW-w64 UCRT64 GCC' 'Flags: -std=c++17 -O3 -DNDEBUG -pthread -static -static-libgcc -static-libstdc++ -mavx2' > package-avx2/BUILD-INFO.txt
+          sha256sum package-avx2/fotoday.exe > package-avx2/SHA256SUMS.txt
+          (cd package-avx2 && zip -r ../fotoday-windows-x86_64-avx2.zip .)
+          sha256sum fotoday-windows-x86_64-baseline.zip > fotoday-windows-x86_64-baseline.zip.sha256
+          sha256sum fotoday-windows-x86_64-avx2.zip > fotoday-windows-x86_64-avx2.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fotoday-windows-x86_64-packages
+          path: |
+            fotoday-windows-x86_64-baseline.zip
+            fotoday-windows-x86_64-baseline.zip.sha256
+            fotoday-windows-x86_64-avx2.zip
+            fotoday-windows-x86_64-avx2.zip.sha256
+          if-no-files-found: error
+
+  publish-release:
+    name: Attach packages to GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build packages
+        uses: actions/download-artifact@v4
+        with:
+          pattern: fotoday-*
+          path: release-assets
+          merge-multiple: true
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          fail_on_unmatched_files: true
