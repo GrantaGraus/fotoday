@@ -145,7 +145,10 @@ bool isSquareAttacked(const Position& p, int target, int byColor) {
     return false;
 }
 
-int countAttackers(const Position& p, int target, int byColor) {
+int pieceValue(int type);
+
+int countAttackers(const Position& p, int target, int byColor, int* leastValue = nullptr) {
+    if (leastValue) *leastValue = INF;
     if (!onBoard(target)) return 0;
     const int tf = fileOf(target), tr = rankOf(target);
     int count = 0;
@@ -155,7 +158,10 @@ int countAttackers(const Position& p, int target, int byColor) {
     if (pawnRank >= 0 && pawnRank < 8) {
         for (int df : {-1, 1}) {
             const int f = tf + df;
-            if (f >= 0 && f < 8 && p.board[pawnRank * 8 + f] == makePiece(byColor, PAWN)) ++count;
+            if (f >= 0 && f < 8 && p.board[pawnRank * 8 + f] == makePiece(byColor, PAWN)) {
+                ++count;
+                if (leastValue) *leastValue = std::min(*leastValue, pieceValue(PAWN));
+            }
         }
     }
 
@@ -164,12 +170,18 @@ int countAttackers(const Position& p, int target, int byColor) {
     static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
     for (int i = 0; i < 8; ++i) {
         const int f = tf + knightDf[i], r = tr + knightDr[i];
-        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KNIGHT)) ++count;
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KNIGHT)) {
+            ++count;
+            if (leastValue) *leastValue = std::min(*leastValue, pieceValue(KNIGHT));
+        }
     }
     for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
         if (!df && !dr) continue;
         const int f = tf + df, r = tr + dr;
-        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) ++count;
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) {
+            ++count;
+            if (leastValue) *leastValue = std::min(*leastValue, pieceValue(KING));
+        }
     }
 
     // The first occupied square on each ray is the only possible sliding attacker.
@@ -184,7 +196,10 @@ int countAttackers(const Position& p, int target, int byColor) {
             if (pc != EMPTY) {
                 if (colorOf(pc) == byColor) {
                     const int type = typeOf(pc);
-                    if (type == QUEEN || (diagonal && type == BISHOP) || (!diagonal && type == ROOK)) ++count;
+                    if (type == QUEEN || (diagonal && type == BISHOP) || (!diagonal && type == ROOK)) {
+                        ++count;
+                        if (leastValue) *leastValue = std::min(*leastValue, pieceValue(type));
+                    }
                 }
                 break;
             }
@@ -809,7 +824,8 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         const int color = colorOf(pc);
         const int idx = color == 1 ? 0 : 1;
         const int value = pieceValue(typeOf(pc));
-        const int attackers = countAttackers(p, sq, -color);
+        int cheapestAttacker = INF;
+        const int attackers = countAttackers(p, sq, -color, &cheapestAttacker);
         const int defenders = countAttackers(p, sq, color);
         if (defenders > 0) {
             defendedMaterial[idx] += value;
@@ -818,6 +834,14 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         }
         if (attackers > 0) {
             int penalty = defenders == 0 ? value * 35 / 100 : (attackers >= defenders ? value * 10 / 100 : value * 4 / 100);
+            // An attack by a cheaper unit is more credible than raw attacker
+            // counts alone suggest. An expensive attacker is less convincing
+            // when the target is supported and can potentially be exchanged.
+            if (cheapestAttacker < value) {
+                penalty += std::min(value * 20 / 100, (value - cheapestAttacker) / 7);
+            } else if (defenders > 0 && cheapestAttacker > value) {
+                penalty = std::max(0, penalty - std::min(penalty, (cheapestAttacker - value) / 12));
+            }
             if (typeOf(pc) == QUEEN) penalty += defenders == 0 ? 260 : 65;
             fortressRisk[idx] += penalty;
             score -= color * penalty / 2;
@@ -832,21 +856,26 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
             for (int sq = 0; sq < 64; ++sq) {
                 const int pc = p.board[sq];
                 if (colorOf(pc) == enemy && typeOf(pc) != KING) {
-                    const int attackers = countAttackers(p, sq, ownerColor);
+                    int cheapestAttacker = INF;
+                    const int attackers = countAttackers(p, sq, ownerColor, &cheapestAttacker);
                     if (attackers > 0) {
                         ++attackedTargets;
                         const int defenders = countAttackers(p, sq, enemy);
                         const int val = pieceValue(typeOf(pc));
+                        const int exchangeMargin = val - cheapestAttacker;
                         // Reward pressure on every enemy piece, but strongly prefer
                         // threats that cannot be comfortably met by an equal number
                         // of defenders. High-value targets deserve extra attention.
                         pressure += 14 + std::min(30, val / 32);
-                        if (attackers > defenders) {
+                        if (attackers > defenders && exchangeMargin > 0) {
                             ++favorableTargets;
-                            pressure += 28 + std::min(44, val / 18);
+                            pressure += 28 + std::min(44, exchangeMargin / 18);
+                        } else if (attackers > defenders) {
+                            pressure += 14;
                         } else if (attackers == defenders) {
                             pressure += 9;
                         }
+                        if (exchangeMargin > 0) pressure += std::min(16, exchangeMargin / 30);
                         if (attackers >= 2) pressure += 10;
                         if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) {
                             ++majorTargets;
@@ -874,8 +903,14 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
             const int ownerIdx = ownerColor == 1 ? 0 : 1;
             int queenThreat = 0;
             for (int sq = 0; sq < 64; ++sq) {
-                if (p.board[sq] == makePiece(ownerColor, QUEEN) && countAttackers(p, sq, enemy) > 0) {
-                    queenThreat = countAttackers(p, sq, ownerColor) > 0 ? 100 : 300;
+                if (p.board[sq] == makePiece(ownerColor, QUEEN)) {
+                    int cheapestAttacker = INF;
+                    const int attackers = countAttackers(p, sq, enemy, &cheapestAttacker);
+                    if (attackers > 0) {
+                        queenThreat = cheapestAttacker < pieceValue(QUEEN)
+                            ? (countAttackers(p, sq, ownerColor) > 0 ? 100 : 300)
+                            : 60;
+                    }
                 }
             }
             // Reward material that is actively defended, penalize unsupported
@@ -945,6 +980,7 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
 struct SearchResult {
     Move best{};
     Move queenOffer{};
+    bool drawClaimAvailable = false;
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;
@@ -1205,7 +1241,9 @@ public:
         int rootDrawScore = 0;
         if (repetitionDraw(root, 0, rootDrawScore)) {
             result.best = previous;
+            result.drawClaimAvailable = true;
             result.score = rootDrawScore;
+            result.depth = 0;
             result.nodes = nodes;
             std::cout << "info string draw by threefold repetition" << std::endl;
             std::cout << "info depth 0 seldepth 0 score cp " << rootDrawScore
@@ -1518,7 +1556,8 @@ int main() {
                 if (result.queenOffer.from >= 0) {
                     selected = result.queenOffer;
                     deliberateQueenOffer = true;
-                } else if (allowGambit && !stopFlag.load(std::memory_order_relaxed)) {
+                } else if (allowGambit && !result.drawClaimAvailable &&
+                           !stopFlag.load(std::memory_order_relaxed)) {
                     const auto rootMoves = legalMoves(root);
                     const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
                     if (gambit.from >= 0) {
@@ -1529,7 +1568,8 @@ int main() {
                 }
 
                 GameModeState nextMode = modeState;
-                if (nextMode.mode == Mode::HUNT && selected.from >= 0 && selected.to >= 0) {
+                if (nextMode.mode == Mode::HUNT && !result.drawClaimAvailable &&
+                    selected.from >= 0 && selected.to >= 0) {
                     ++nextMode.ownMoves;
                     if (deliberateQueenOffer) {
                         const Position afterMove = makeMove(root, selected);
