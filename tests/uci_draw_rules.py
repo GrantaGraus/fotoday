@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression coverage for checkmate precedence at the fifty-move threshold."""
+"""Regression coverage for automatic draw recognition and mate precedence."""
 import re
 import subprocess
 import sys
@@ -66,4 +66,20 @@ scores = re.findall(r"^info depth \d+.*? score cp (-?\d+)", output, re.MULTILINE
 if not scores or int(scores[-1]) != 0:
     raise AssertionError(f"Expected a draw score at the threshold; got:\n{output}")
 
-print("Fifty-move draw handling and checkmate precedence (negamax/qsearch): PASS")
+# Dead positions: bare kings, one minor piece versus a bare king, and
+# bishop-only positions where every bishop occupies the same square color.
+INSUFFICIENT_MATERIAL = (
+    "7k/8/8/8/8/8/8/K7 w - - 0 1",
+    "7k/8/8/8/8/8/8/KB6 w - - 0 1",
+    "7k/8/8/8/8/8/8/KN6 w - - 0 1",
+    "5b1k/8/8/8/8/8/8/2B4K w - - 0 1",
+)
+for fen in INSUFFICIENT_MATERIAL:
+    output = run_search(fen, 1)
+    scores = re.findall(r"^info depth \\d+.*? score cp (-?\\d+)", output, re.MULTILINE)
+    if not scores or int(scores[-1]) != 0:
+        raise AssertionError(
+            f"Expected insufficient material to score as a draw for {fen}; got:\\n{output}"
+        )
+
+print("Fifty-move, insufficient-material draws, and checkmate precedence (negamax/qsearch): PASS")
