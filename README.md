@@ -8,18 +8,18 @@ Fotoday is a C++17 UCI chess engine built around a distinctive queen-offer strat
 
 The strategic phase is retained across normal UCI position updates, including GUIs that send only a FEN instead of the full move history. A phase change is permanent until the GUI starts a new game with `ucinewgame`.
 
-**Version 1.0.0** is the first major release of The Royal Gambiteer. It establishes the engine's intended three-phase behavior and a regression-tested Linux build. It does not claim a particular Elo rating or perfect chess-rule coverage; the remaining limitations are listed below.
+**Version 1.0.0** is the first major release of The Royal Gambiteer. It establishes the engine's intended three-phase behavior, hardens search and position handling, and includes a regression-tested Linux build. It does not claim a particular Elo rating or perfect chess-rule coverage; the remaining limitations are listed below.
 
 ## What's included in 1.0.0
 
 - **Queen-offer search.** Fotoday searches for qualifying queen offers during its first 20 moves. The default post-acceptance search depth is 5, configurable up to 6. Every legal capture of the offered queen is evaluated, and the worst acceptance result is compared with the configured minimum score and opportunity-cost threshold.
 - **Search budget for Gambit Hunt.** Timed and node-limited searches reserve part of their budget for queen-offer analysis. Unbounded searches periodically inspect candidates between completed search iterations.
 - **Persistent strategic phases.** Accepting a deliberate queen offer selects Royal Attack; declining it selects Royal Fortress. The selected phase survives FEN-only UCI updates and remains locked until `ucinewgame`.
-- **Stronger mode evaluations.** Royal Attack puts more weight on attacks against enemy pieces and favorable pressure. Royal Fortress rewards defended material and penalizes unsupported or threatened pieces more strongly.
-- **More robust search and UCI handling.** The engine preserves deeper transposition-table entries against shallower replacements, bounds move-history scores, prioritizes checkmate over the 50-move draw threshold, and checks the threshold in quiescence search.
-- **Safer position updates.** Invalid FEN or move-history input no longer leaves the live game position partially changed.
-- **Draw recognition.** The search recognizes common insufficient-material cases, including bare kings, a lone minor piece against a bare king, and bishop-only positions where every bishop is on the same square color.
-- **Regression testing and CI.** The suite checks standard perft positions, queen-offer selection, accepted and declined transitions, phase persistence, the exact 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw handling, and transactional UCI position parsing. GitHub Actions builds the engine with C++17 and runs the suite on Linux.
+- **Stronger mode evaluations.** Royal Attack puts more weight on attacks against enemy pieces and favorable pressure. Royal Fortress rewards defended material and penalizes unsupported or threatened pieces more strongly. Threat weighting also considers the value of the least valuable attacker.
+- **More robust search and UCI handling.** The engine preserves deeper transposition-table entries against shallower replacements, bounds move-history scores, prioritizes checkmate over the 50-move draw threshold, checks the threshold in quiescence search, and extends quiescence with a bounded number of quiet checks.
+- **Safer position updates.** Invalid FEN or move-history input no longer leaves the live game position partially changed. FEN validation checks king counts, pawn ranks, castling rights, en-passant state, counters, and field count.
+- **Draw recognition.** The search recognizes common insufficient-material cases and threefold repetition when the GUI supplies move history. Repetition identity accounts for whether an en-passant capture is legally available.
+- **Regression testing and CI.** The suite checks standard perft positions, queen-offer selection, accepted and declined transitions, phase persistence, the exact 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw handling, repetition history, FEN validation, and transactional UCI position parsing. GitHub Actions builds the engine with C++17, runs the suite, and builds and verifies a version-labelled Docker image.
 
 ## Build and test
 
@@ -102,10 +102,6 @@ machineplay upload
 
 At the prompts, use the lowercase engine name `fotoday` and version label `1.0.0`. MachinePlay's CLI may change, so follow its live prompts. Keep API tokens private; never paste them into chat or commit them to Git.
 
-## Current development hardening
-
-The unreleased hardening branch adds threefold-repetition detection from the move history supplied in UCI `position ... moves ...` commands, bounded quiet-check extensions in quiescence search, stricter FEN validation, and more exchange-aware threat weighting for Royal Attack and Royal Fortress. Dedicated tests cover repetition history and malformed FEN cases. These changes are not part of the 1.0.0 release baseline.
-
 ## Known limitations
 
 - Fotoday uses a handcrafted evaluation function. It does not include NNUE, tablebases, a mature opening book, or a full static-exchange evaluator.
@@ -120,12 +116,13 @@ The unreleased hardening branch adds threefold-repetition detection from the mov
 ### 1.0.0 — 2026-12-24
 
 - Established the first major release of Fotoday's Gambit Hunt, Royal Attack, and Royal Fortress strategy.
-- Added persistent phase tracking across FEN-only UCI position updates.
-- Reserved timed and node-limited search budget for queen-offer analysis and added periodic offer scans to unbounded search.
-- Strengthened Attack-mode pressure and Fortress-mode material protection.
-- Corrected draw/checkmate ordering and added common insufficient-material recognition.
-- Hardened transposition-table replacement, move-history scoring, and transactional UCI position parsing.
-- Expanded regression coverage and added Linux C++17 GitHub Actions validation.
+- Added persistent phase tracking across FEN-only UCI position updates and reserved search time/nodes for queen-offer analysis.
+- Improved queen-offer scanning during timed, node-limited, and unbounded searches.
+- Strengthened Attack-mode pressure and Fortress-mode material protection, including threat weighting by attacker value.
+- Added bounded quiet-check extensions to quiescence search and improved transposition-table and move-history handling.
+- Corrected draw/checkmate ordering, added common insufficient-material and threefold-repetition recognition, and normalized en-passant state for repetition identity.
+- Hardened FEN validation and transactional UCI position parsing.
+- Expanded regression coverage and added Linux C++17 build, test, and versioned Docker-image validation.
 
 ### 0.2.0 — 2026-12-23
 
