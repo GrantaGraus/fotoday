@@ -428,12 +428,15 @@ struct GameInput {
 };
 
 bool parsePositionCommand(const std::string& command, GameInput& game, std::string& error) {
+    // Parse into a temporary game so malformed FEN or move history cannot
+    // leave the live engine position partially updated.
+    GameInput parsed;
     std::istringstream in(command);
     std::string token;
     in >> token; // position
     if (!(in >> token)) { error = "Missing position argument"; return false; }
     if (token == "startpos") {
-        if (!parseFen(START_FEN, game.start, error)) return false;
+        if (!parseFen(START_FEN, parsed.start, error)) return false;
     } else if (token == "fen") {
         std::string fen, part;
         for (int i = 0; i < 6; ++i) {
@@ -441,22 +444,25 @@ bool parsePositionCommand(const std::string& command, GameInput& game, std::stri
             if (i) fen += ' ';
             fen += part;
         }
-        if (!parseFen(fen, game.start, error)) return false;
+        if (!parseFen(fen, parsed.start, error)) return false;
     } else {
         error = "Expected 'startpos' or 'fen'";
         return false;
     }
-    game.current = game.start;
-    game.moves.clear();
-    if (!(in >> token)) return true;
+    parsed.current = parsed.start;
+    if (!(in >> token)) {
+        game = parsed;
+        return true;
+    }
     if (token != "moves") { error = "Unexpected token after position"; return false; }
     while (in >> token) {
-        const auto legal = legalMoves(game.current);
+        const auto legal = legalMoves(parsed.current);
         auto it = std::find_if(legal.begin(), legal.end(), [&](const Move& m) { return moveToUci(m) == token; });
         if (it == legal.end()) { error = "Illegal move in position history: " + token; return false; }
-        game.moves.push_back(*it);
-        game.current = makeMove(game.current, *it);
+        parsed.moves.push_back(*it);
+        parsed.current = makeMove(parsed.current, *it);
     }
+    game = parsed;
     return true;
 }
 
