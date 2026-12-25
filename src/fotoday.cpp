@@ -810,8 +810,21 @@ struct SearchLimits {
     bool infinite = false;
 };
 
+struct EngineOptions {
+    int gambitMaxMove = 20;
+    int gambitMinScore = -200;
+    int gambitOpportunityCost = 250;
+    int sacrificeSearchDepth = 5;
+};
+
+class Searcher;
+Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>& rootMoves,
+                                  int ownerColor, int normalBestScore,
+                                  Searcher& searcher, const EngineOptions& options);
+
 struct SearchResult {
     Move best{};
+    Move queenOffer{};
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;
@@ -1010,7 +1023,9 @@ public:
         return bestScore;
     }
 
-    SearchResult iterative(const Position& root, const SearchLimits& limits) {
+    SearchResult iterative(const Position& root, const SearchLimits& limits,
+                            const EngineOptions* gambitOptions = nullptr,
+                            bool allowGambit = false) {
         SearchResult result;
         budgetExhausted = false;
         nodeLimit = limits.nodes;
@@ -1079,6 +1094,18 @@ public:
                       << " nodes " << nodes
                       << " time " << result.elapsedMs
                       << " pv " << moveToUci(bestMove) << std::endl;
+
+            const bool unboundedSearch = limits.infinite ||
+                (!limits.depthSpecified && limits.movetimeMs <= 0 && limits.nodes == 0 &&
+                 limits.wtime < 0 && limits.btime < 0);
+            if (mode == Mode::HUNT && allowGambit && gambitOptions && unboundedSearch &&
+                depth >= 2 && depth % 4 == 0) {
+                // An unbounded UCI search may not return until stop. Periodically
+                // inspect queen offers so Gambit Hunt is not bypassed forever.
+                result.queenOffer = findReasonableQueenSacrifice(
+                    root, moves, ownerColor, bestScore, *this, *gambitOptions);
+                result.nodes = nodes;
+            }
             if (std::abs(bestScore) > MATE - 1000) break;
         }
         if (mode == Mode::HUNT) {
@@ -1097,13 +1124,6 @@ public:
         const int score = negamax(afterCapture, depth, -INF, INF, 0);
         return score;
     }
-};
-
-struct EngineOptions {
-    int gambitMaxMove = 20;
-    int gambitMinScore = -200;
-    int gambitOpportunityCost = 250;
-    int sacrificeSearchDepth = 5;
 };
 
 Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>& rootMoves,
@@ -1305,10 +1325,15 @@ int main() {
             const Position root = game.current;
             worker = std::thread([&, root, gameCopy, limits, optionsCopy, ownerCopy, modeState]() {
                 Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy);
-                SearchResult result = searcher.iterative(root, limits);
+                const bool allowGambit = modeState.mode == Mode::HUNT &&
+                    modeState.ownMoves < optionsCopy.gambitMaxMove;
+                SearchResult result = searcher.iterative(root, limits, &optionsCopy, allowGambit);
                 Move selected = result.best;
                 bool deliberateQueenOffer = false;
-                if (modeState.mode == Mode::HUNT && modeState.ownMoves < optionsCopy.gambitMaxMove && !stopFlag.load(std::memory_order_relaxed)) {
+                if (result.queenOffer.from >= 0) {
+                    selected = result.queenOffer;
+                    deliberateQueenOffer = true;
+                } else if (allowGambit && !stopFlag.load(std::memory_order_relaxed)) {
                     const auto rootMoves = legalMoves(root);
                     const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
                     if (gambit.from >= 0) {
