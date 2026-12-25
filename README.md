@@ -28,7 +28,10 @@ The `development/1.0.0` branch currently includes these fixes on top of 0.2.0:
 - Transposition-table replacement preserves deeper entries when a shallower search reaches the same table slot.
 - Quiet-move history scores are bounded, and en-passant captures are excluded from the killer-move heuristic.
 - UCI `position` commands are parsed transactionally: an invalid FEN or move history leaves the previous position intact.
-- The regression suite covers these cases, and GitHub Actions builds the engine and runs the suite on Linux with C++17.
+- Gambit Hunt now retains part of timed and node-limited search budgets for queen-offer analysis; unbounded searches periodically inspect offers between completed iterations.
+- The phase is preserved when GUIs send FEN-only updates. A deliberate queen offer is resolved after the opponent's reply, and Attack/Fortress remains locked until `ucinewgame`.
+- Royal Attack gives more weight to pressure on every enemy piece and to favorable attacks. Royal Fortress rewards defended material and penalizes unsupported or exposed pieces more strongly.
+- Regression tests cover FEN-only transitions, the exact 20-move boundary, unbounded Gambit Hunt, and the earlier draw/parser cases. GitHub Actions builds and tests on Linux with C++17.
 
 This is development work, not a 1.0.0 release declaration. Additional rules coverage, strength testing, and release validation remain outstanding.
 
