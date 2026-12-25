@@ -1307,11 +1307,13 @@ int main() {
                 Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy);
                 SearchResult result = searcher.iterative(root, limits);
                 Move selected = result.best;
+                bool deliberateQueenOffer = false;
                 if (modeState.mode == Mode::HUNT && modeState.ownMoves < optionsCopy.gambitMaxMove && !stopFlag.load(std::memory_order_relaxed)) {
                     const auto rootMoves = legalMoves(root);
                     const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
                     if (gambit.from >= 0) {
                         selected = gambit;
+                        deliberateQueenOffer = true;
                         std::cout << "info string Fotoday found a queen offer; awaiting the opponent's response" << std::endl;
                     }
                 }
@@ -1319,12 +1321,14 @@ int main() {
                 GameModeState nextMode = modeState;
                 if (nextMode.mode == Mode::HUNT && selected.from >= 0 && selected.to >= 0) {
                     ++nextMode.ownMoves;
-                    const Position afterMove = makeMove(root, selected);
-                    int offeredQueenSquare = -1;
-                    if (root.board[selected.from] == makePiece(ownerCopy, QUEEN) &&
-                        queenCanBeCaptured(afterMove, ownerCopy, &offeredQueenSquare)) {
-                        nextMode.pendingOffer = true;
-                        nextMode.pendingSquare = offeredQueenSquare;
+                    if (deliberateQueenOffer) {
+                        const Position afterMove = makeMove(root, selected);
+                        int offeredQueenSquare = -1;
+                        if (root.board[selected.from] == makePiece(ownerCopy, QUEEN) &&
+                            queenCanBeCaptured(afterMove, ownerCopy, &offeredQueenSquare)) {
+                            nextMode.pendingOffer = true;
+                            nextMode.pendingSquare = offeredQueenSquare;
+                        }
                     }
                     if (nextMode.ownMoves >= optionsCopy.gambitMaxMove && !nextMode.pendingOffer) {
                         nextMode.mode = Mode::FORTRESS;
