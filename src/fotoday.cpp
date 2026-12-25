@@ -1099,9 +1099,11 @@ public:
                 (!limits.depthSpecified && limits.movetimeMs <= 0 && limits.nodes == 0 &&
                  limits.wtime < 0 && limits.btime < 0);
             if (mode == Mode::HUNT && allowGambit && gambitOptions && unboundedSearch &&
-                depth >= 2 && depth % 4 == 0) {
+                result.queenOffer.from < 0 && depth >= 2 && depth % 4 == 0) {
                 // An unbounded UCI search may not return until stop. Periodically
                 // inspect queen offers so Gambit Hunt is not bypassed forever.
+                // Once a qualifying offer is found, preserve it for the eventual
+                // bestmove instead of risking its loss to an interrupted later scan.
                 result.queenOffer = findReasonableQueenSacrifice(
                     root, moves, ownerColor, bestScore, *this, *gambitOptions);
                 result.nodes = nodes;
