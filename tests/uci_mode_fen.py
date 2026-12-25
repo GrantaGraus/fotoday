@@ -60,4 +60,66 @@ def check_fen_only_transition(reply_fen, expected_mode):
 
 check_fen_only_transition(ACCEPTED_FEN, "ROYAL_ATTACK")
 check_fen_only_transition(DECLINED_FEN, "ROYAL_FORTRESS")
-print("FEN-only accepted/declined mode persistence: PASS")
+
+
+def check_move_twenty_boundary():
+    # White has completed 19 moves in this FEN. The engine must still examine
+    # move 20, and a valid offer must remain pending until Black responds.
+    p = subprocess.Popen(
+        [BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, bufsize=1
+    )
+    opening_at_move_20 = "7k/8/8/3q4/R7/8/8/KQ6 w - - 0 20"
+    accepted_after_move_20 = "7k/8/8/8/R7/8/q7/K7 w - - 2 21"
+    try:
+        send(p, "uci")
+        read_until(p, "uciok")
+        send(p, "position fen " + opening_at_move_20)
+        send(p, "go depth 4")
+        offer = read_until(p, "bestmove ")
+        if "bestmove b1a2" not in offer or "GAMBIT_HUNT" not in offer:
+            raise AssertionError(
+                f"Fotoday should still search for an offer on its 20th move; got:\\n{offer}"
+            )
+        send(p, "position fen " + accepted_after_move_20)
+        send(p, "go depth 1")
+        followup = read_until(p, "bestmove ")
+        if "ROYAL_ATTACK" not in followup:
+            raise AssertionError(
+                f"Accepted move-20 offer should lock Royal Attack; got:\\n{followup}"
+            )
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+def check_move_twenty_one_is_too_late():
+    p = subprocess.Popen(
+        [BIN], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, text=True, bufsize=1
+    )
+    opening_after_move_20 = "7k/8/8/3q4/R7/8/8/KQ6 w - - 0 21"
+    try:
+        send(p, "uci")
+        read_until(p, "uciok")
+        send(p, "position fen " + opening_after_move_20)
+        send(p, "go depth 4")
+        output = read_until(p, "bestmove ")
+        if "ROYAL_FORTRESS" not in output or "Fotoday found a queen offer" in output:
+            raise AssertionError(
+                f"Fotoday must stop hunting after 20 completed moves; got:\\n{output}"
+            )
+    finally:
+        try:
+            send(p, "quit")
+            p.wait(timeout=3)
+        except Exception:
+            p.kill()
+
+
+check_move_twenty_boundary()
+check_move_twenty_one_is_too_late()
+print("FEN-only transitions and exact 20-move Gambit Hunt window: PASS")
