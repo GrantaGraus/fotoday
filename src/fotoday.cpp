@@ -1522,7 +1522,7 @@ int main() {
             ownerColor = 0;
             sessionMode = GameModeState{};
             sessionModeValid = false;
-            game = GameInput{initial, initial, {}};
+            game = GameInput{initial, initial, {}, {initial}};
         } else if (command == "setoption") {
             stopAndJoin();
             stopFlag.store(false, std::memory_order_relaxed);
