@@ -102,10 +102,15 @@ machineplay upload
 
 At the prompts, use the lowercase engine name `fotoday` and version label `1.0.0`. MachinePlay's CLI may change, so follow its live prompts. Keep API tokens private; never paste them into chat or commit them to Git.
 
+## Current development hardening
+
+The unreleased hardening branch adds threefold-repetition detection from the move history supplied in UCI `position ... moves ...` commands, bounded quiet-check extensions in quiescence search, stricter FEN validation, and more exchange-aware threat weighting for Royal Attack and Royal Fortress. Dedicated tests cover repetition history and malformed FEN cases. These changes are not part of the 1.0.0 release baseline.
+
 ## Known limitations
 
-- Fotoday uses a handcrafted evaluation function. It does not include NNUE, tablebases, or a mature opening book.
-- Threefold repetition detection and complete draw-claim handling are not implemented. Common insufficient-material cases are recognized, but dead-position detection is not exhaustive.
+- Fotoday uses a handcrafted evaluation function. It does not include NNUE, tablebases, a mature opening book, or a full static-exchange evaluator.
+- Threefold repetition can be detected only from history supplied by the GUI. If a GUI sends only a standalone FEN, occurrences before that FEN are unknowable. Fotoday reports a claimable repetition as a draw score but still returns a legal `bestmove`, because the UCI interface does not provide a draw-claim command.
+- Common insufficient-material cases are recognized, but dead-position detection and full draw-claim handling are not exhaustive.
 - The move generator passes the included standard perft positions, but those tests are not exhaustive proof of correctness for every legal chess position.
 - Royal Attack and Royal Fortress are evaluation preferences, not guarantees. The engine cannot make every enemy move dangerous or make every capture of its pieces impossible; tactical search and opponent choices still matter.
 - No 2627 rapid Elo rating is claimed. A defensible rating would require large match sets against calibrated opponents with controlled hardware and time controls.

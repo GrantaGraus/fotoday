@@ -15,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace fotoday {
@@ -145,7 +146,10 @@ bool isSquareAttacked(const Position& p, int target, int byColor) {
     return false;
 }
 
-int countAttackers(const Position& p, int target, int byColor) {
+int pieceValue(int type);
+
+int countAttackers(const Position& p, int target, int byColor, int* leastValue = nullptr) {
+    if (leastValue) *leastValue = INF;
     if (!onBoard(target)) return 0;
     const int tf = fileOf(target), tr = rankOf(target);
     int count = 0;
@@ -155,7 +159,10 @@ int countAttackers(const Position& p, int target, int byColor) {
     if (pawnRank >= 0 && pawnRank < 8) {
         for (int df : {-1, 1}) {
             const int f = tf + df;
-            if (f >= 0 && f < 8 && p.board[pawnRank * 8 + f] == makePiece(byColor, PAWN)) ++count;
+            if (f >= 0 && f < 8 && p.board[pawnRank * 8 + f] == makePiece(byColor, PAWN)) {
+                ++count;
+                if (leastValue) *leastValue = std::min(*leastValue, pieceValue(PAWN));
+            }
         }
     }
 
@@ -164,12 +171,18 @@ int countAttackers(const Position& p, int target, int byColor) {
     static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
     for (int i = 0; i < 8; ++i) {
         const int f = tf + knightDf[i], r = tr + knightDr[i];
-        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KNIGHT)) ++count;
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KNIGHT)) {
+            ++count;
+            if (leastValue) *leastValue = std::min(*leastValue, pieceValue(KNIGHT));
+        }
     }
     for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
         if (!df && !dr) continue;
         const int f = tf + df, r = tr + dr;
-        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) ++count;
+        if (f >= 0 && f < 8 && r >= 0 && r < 8 && p.board[r * 8 + f] == makePiece(byColor, KING)) {
+            ++count;
+            if (leastValue) *leastValue = std::min(*leastValue, 20000);
+        }
     }
 
     // The first occupied square on each ray is the only possible sliding attacker.
@@ -184,7 +197,10 @@ int countAttackers(const Position& p, int target, int byColor) {
             if (pc != EMPTY) {
                 if (colorOf(pc) == byColor) {
                     const int type = typeOf(pc);
-                    if (type == QUEEN || (diagonal && type == BISHOP) || (!diagonal && type == ROOK)) ++count;
+                    if (type == QUEEN || (diagonal && type == BISHOP) || (!diagonal && type == ROOK)) {
+                        ++count;
+                        if (leastValue) *leastValue = std::min(*leastValue, pieceValue(type));
+                    }
                 }
                 break;
             }
@@ -372,60 +388,177 @@ std::vector<Move> legalMoves(const Position& p) {
 
 bool parseFen(const std::string& fen, Position& p, std::string& error) {
     std::istringstream in(fen);
-    std::string placement, side, castling, ep;
+    std::string placement, side, castling, ep, extra;
     int halfmove = 0, fullmove = 1;
     if (!(in >> placement >> side >> castling >> ep >> halfmove >> fullmove)) {
         error = "FEN must contain six fields";
         return false;
     }
+    if (in >> extra) {
+        error = "FEN must contain exactly six fields";
+        return false;
+    }
+
     p = Position{};
     p.halfmove = halfmove;
     p.fullmove = fullmove;
     p.castling = 0;
     int rank = 7, file = 0;
+    bool previousWasDigit = false;
+    int kingCounts[2] = {0, 0};
+
     for (char c : placement) {
         if (c == '/') {
-            if (file != 8 || rank == 0) { error = "Invalid FEN board placement"; return false; }
-            --rank; file = 0; continue;
+            if (file != 8 || rank == 0) {
+                error = "Invalid FEN board placement";
+                return false;
+            }
+            --rank;
+            file = 0;
+            previousWasDigit = false;
+            continue;
         }
-        if (c >= '1' && c <= '8') { file += c - '0'; if (file > 8) { error = "Invalid FEN rank"; return false; } continue; }
+        if (c >= '1' && c <= '8') {
+            if (previousWasDigit) {
+                error = "Adjacent empty-square counts are invalid in FEN";
+                return false;
+            }
+            file += c - '0';
+            if (file > 8) {
+                error = "Invalid FEN rank";
+                return false;
+            }
+            previousWasDigit = true;
+            continue;
+        }
+
+        previousWasDigit = false;
         int type = 0;
         switch (std::tolower(static_cast<unsigned char>(c))) {
-            case 'p': type = PAWN; break; case 'n': type = KNIGHT; break; case 'b': type = BISHOP; break;
-            case 'r': type = ROOK; break; case 'q': type = QUEEN; break; case 'k': type = KING; break;
-            default: error = "Unknown piece in FEN"; return false;
+            case 'p': type = PAWN; break;
+            case 'n': type = KNIGHT; break;
+            case 'b': type = BISHOP; break;
+            case 'r': type = ROOK; break;
+            case 'q': type = QUEEN; break;
+            case 'k': type = KING; break;
+            default:
+                error = "Unknown piece in FEN";
+                return false;
         }
-        if (file >= 8 || rank < 0) { error = "Invalid FEN square"; return false; }
+        if (file >= 8 || rank < 0) {
+            error = "Invalid FEN square";
+            return false;
+        }
         const int color = std::isupper(static_cast<unsigned char>(c)) ? 1 : -1;
+        if (type == PAWN && (rank == 0 || rank == 7)) {
+            error = "FEN pawns cannot occupy the first or eighth rank";
+            return false;
+        }
         p.board[rank * 8 + file] = makePiece(color, type);
+        if (type == KING) ++kingCounts[color == 1 ? 0 : 1];
         ++file;
     }
-    if (rank != 0 || file != 8) { error = "FEN board must contain eight complete ranks"; return false; }
+
+    if (rank != 0 || file != 8) {
+        error = "FEN board must contain eight complete ranks";
+        return false;
+    }
+    if (kingCounts[0] != 1 || kingCounts[1] != 1) {
+        error = "FEN must contain exactly one king of each color";
+        return false;
+    }
+
     if (side == "w") p.side = 1;
     else if (side == "b") p.side = -1;
-    else { error = "Invalid FEN side to move"; return false; }
+    else {
+        error = "Invalid FEN side to move";
+        return false;
+    }
+
     if (castling != "-") {
         for (char c : castling) {
-            if (c == 'K') p.castling |= WK; else if (c == 'Q') p.castling |= WQ;
-            else if (c == 'k') p.castling |= BK; else if (c == 'q') p.castling |= BQ;
-            else { error = "Invalid FEN castling rights"; return false; }
+            int right = 0;
+            if (c == 'K') right = WK;
+            else if (c == 'Q') right = WQ;
+            else if (c == 'k') right = BK;
+            else if (c == 'q') right = BQ;
+            else {
+                error = "Invalid FEN castling rights";
+                return false;
+            }
+            if (p.castling & right) {
+                error = "Duplicate FEN castling right";
+                return false;
+            }
+            p.castling |= right;
         }
     }
+
+    if (p.castling & WK) {
+        if (p.board[4] != makePiece(1, KING) || p.board[7] != makePiece(1, ROOK)) {
+            error = "White king-side castling right is inconsistent with the board";
+            return false;
+        }
+    }
+    if (p.castling & WQ) {
+        if (p.board[4] != makePiece(1, KING) || p.board[0] != makePiece(1, ROOK)) {
+            error = "White queen-side castling right is inconsistent with the board";
+            return false;
+        }
+    }
+    if (p.castling & BK) {
+        if (p.board[60] != makePiece(-1, KING) || p.board[63] != makePiece(-1, ROOK)) {
+            error = "Black king-side castling right is inconsistent with the board";
+            return false;
+        }
+    }
+    if (p.castling & BQ) {
+        if (p.board[60] != makePiece(-1, KING) || p.board[56] != makePiece(-1, ROOK)) {
+            error = "Black queen-side castling right is inconsistent with the board";
+            return false;
+        }
+    }
+
     if (ep != "-") {
         p.ep = parseSquare(ep);
-        if (p.ep < 0) { error = "Invalid FEN en-passant square"; return false; }
-    } else p.ep = -1;
-    if (p.halfmove < 0 || p.fullmove < 1) { error = "Invalid FEN move counters"; return false; }
-    if (kingSquare(p, 1) < 0 || kingSquare(p, -1) < 0) { error = "FEN must contain both kings"; return false; }
+        const int expectedRank = p.side == 1 ? 5 : 2;
+        if (p.ep < 0 || rankOf(p.ep) != expectedRank || p.board[p.ep] != EMPTY) {
+            error = "Invalid FEN en-passant square";
+            return false;
+        }
+        const int movedPawnSquare = p.ep - 8 * p.side;
+        const int originSquare = p.ep + 8 * p.side;
+        if (!onBoard(movedPawnSquare) || !onBoard(originSquare) ||
+            p.board[movedPawnSquare] != makePiece(-p.side, PAWN) ||
+            p.board[originSquare] != EMPTY) {
+            error = "FEN en-passant square is inconsistent with the preceding double pawn move";
+            return false;
+        }
+    } else {
+        p.ep = -1;
+    }
+
+    if (p.halfmove < 0 || p.fullmove < 1) {
+        error = "Invalid FEN move counters";
+        return false;
+    }
+
+    const int whiteKing = kingSquare(p, 1);
+    const int blackKing = kingSquare(p, -1);
+    if (std::abs(fileOf(whiteKing) - fileOf(blackKing)) <= 1 &&
+        std::abs(rankOf(whiteKing) - rankOf(blackKing)) <= 1) {
+        error = "FEN kings cannot occupy adjacent squares";
+        return false;
+    }
     return true;
 }
-
 const std::string START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 struct GameInput {
     Position start;
     Position current;
     std::vector<Move> moves;
+    std::vector<Position> history;
 };
 
 bool parsePositionCommand(const std::string& command, GameInput& game, std::string& error) {
@@ -451,6 +584,7 @@ bool parsePositionCommand(const std::string& command, GameInput& game, std::stri
         return false;
     }
     parsed.current = parsed.start;
+    parsed.history.push_back(parsed.start);
     if (!(in >> token)) {
         game = parsed;
         return true;
@@ -462,6 +596,7 @@ bool parsePositionCommand(const std::string& command, GameInput& game, std::stri
         if (it == legal.end()) { error = "Illegal move in position history: " + token; return false; }
         parsed.moves.push_back(*it);
         parsed.current = makeMove(parsed.current, *it);
+        parsed.history.push_back(parsed.current);
     }
     game = parsed;
     return true;
@@ -501,6 +636,29 @@ uint64_t hashPosition(const Position& p) {
     h ^= z.castle[p.castling & 15];
     if (p.ep >= 0) h ^= z.ep[fileOf(p.ep)];
     return h;
+}
+
+// FIDE position identity includes an en-passant right only when an en-passant
+// capture is actually legal. A pinned pawn does not make the right actionable.
+bool hasLegalEnPassantCapture(const Position& p) {
+    if (p.ep < 0) return false;
+    const int sourceRank = rankOf(p.ep) - p.side;
+    for (int df : {-1, 1}) {
+        const int sourceFile = fileOf(p.ep) + df;
+        if (sourceFile < 0 || sourceFile >= 8 || sourceRank < 0 || sourceRank >= 8) continue;
+        const int from = sourceRank * 8 + sourceFile;
+        if (p.board[from] != makePiece(p.side, PAWN)) continue;
+        const Position after = makeMove(p, Move{from, p.ep, 0, FLAG_EP});
+        if (!inCheck(after, p.side)) return true;
+    }
+    return false;
+}
+
+uint64_t repetitionHash(const Position& p) {
+    if (p.ep < 0 || hasLegalEnPassantCapture(p)) return hashPosition(p);
+    Position normalized = p;
+    normalized.ep = -1;
+    return hashPosition(normalized);
 }
 
 enum class Mode { HUNT, ATTACK, FORTRESS };
@@ -690,7 +848,8 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         const int color = colorOf(pc);
         const int idx = color == 1 ? 0 : 1;
         const int value = pieceValue(typeOf(pc));
-        const int attackers = countAttackers(p, sq, -color);
+        int cheapestAttacker = INF;
+        const int attackers = countAttackers(p, sq, -color, &cheapestAttacker);
         const int defenders = countAttackers(p, sq, color);
         if (defenders > 0) {
             defendedMaterial[idx] += value;
@@ -699,6 +858,14 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         }
         if (attackers > 0) {
             int penalty = defenders == 0 ? value * 35 / 100 : (attackers >= defenders ? value * 10 / 100 : value * 4 / 100);
+            // An attack by a cheaper unit is more credible than raw attacker
+            // counts alone suggest. An expensive attacker is less convincing
+            // when the target is supported and can potentially be exchanged.
+            if (cheapestAttacker < value) {
+                penalty += std::min(value * 20 / 100, (value - cheapestAttacker) / 7);
+            } else if (defenders > 0 && cheapestAttacker > value) {
+                penalty = std::max(0, penalty - std::min(penalty, (cheapestAttacker - value) / 12));
+            }
             if (typeOf(pc) == QUEEN) penalty += defenders == 0 ? 260 : 65;
             fortressRisk[idx] += penalty;
             score -= color * penalty / 2;
@@ -713,21 +880,26 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
             for (int sq = 0; sq < 64; ++sq) {
                 const int pc = p.board[sq];
                 if (colorOf(pc) == enemy && typeOf(pc) != KING) {
-                    const int attackers = countAttackers(p, sq, ownerColor);
+                    int cheapestAttacker = INF;
+                    const int attackers = countAttackers(p, sq, ownerColor, &cheapestAttacker);
                     if (attackers > 0) {
                         ++attackedTargets;
                         const int defenders = countAttackers(p, sq, enemy);
                         const int val = pieceValue(typeOf(pc));
+                        const int exchangeMargin = val - cheapestAttacker;
                         // Reward pressure on every enemy piece, but strongly prefer
                         // threats that cannot be comfortably met by an equal number
                         // of defenders. High-value targets deserve extra attention.
                         pressure += 14 + std::min(30, val / 32);
-                        if (attackers > defenders) {
+                        if (attackers > defenders && exchangeMargin > 0) {
                             ++favorableTargets;
-                            pressure += 28 + std::min(44, val / 18);
+                            pressure += 28 + std::min(44, exchangeMargin / 18);
+                        } else if (attackers > defenders) {
+                            pressure += 14;
                         } else if (attackers == defenders) {
                             pressure += 9;
                         }
+                        if (exchangeMargin > 0) pressure += std::min(16, exchangeMargin / 30);
                         if (attackers >= 2) pressure += 10;
                         if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) {
                             ++majorTargets;
@@ -755,8 +927,14 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
             const int ownerIdx = ownerColor == 1 ? 0 : 1;
             int queenThreat = 0;
             for (int sq = 0; sq < 64; ++sq) {
-                if (p.board[sq] == makePiece(ownerColor, QUEEN) && countAttackers(p, sq, enemy) > 0) {
-                    queenThreat = countAttackers(p, sq, ownerColor) > 0 ? 100 : 300;
+                if (p.board[sq] == makePiece(ownerColor, QUEEN)) {
+                    int cheapestAttacker = INF;
+                    const int attackers = countAttackers(p, sq, enemy, &cheapestAttacker);
+                    if (attackers > 0) {
+                        queenThreat = cheapestAttacker < pieceValue(QUEEN)
+                            ? (countAttackers(p, sq, ownerColor) > 0 ? 100 : 300)
+                            : 60;
+                    }
                 }
             }
             // Reward material that is actively defended, penalize unsupported
@@ -826,6 +1004,7 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
 struct SearchResult {
     Move best{};
     Move queenOffer{};
+    bool drawClaimAvailable = false;
     int score = 0;
     int depth = 0;
     uint64_t nodes = 0;
@@ -846,9 +1025,40 @@ public:
     int selDepth = 0;
     Move killers[MAX_PLY][2]{};
     int history[2][64][64]{};
+    std::vector<uint64_t> repetitionStack;
+    std::unordered_map<uint64_t, int> repetitionCounts;
+    int repeatedPositionKeys = 0;
+    bool repetitionDetected = false;
+    bool repetitionContextSensitive = false;
 
-    Searcher(std::atomic<bool>& stopFlag, std::vector<TTEntry>& table, Mode m, int owner)
-        : stop(stopFlag), tt(table), mode(m), ownerColor(owner) {}
+    Searcher(std::atomic<bool>& stopFlag, std::vector<TTEntry>& table, Mode m, int owner,
+             const std::vector<Position>& gameHistory = {})
+        : stop(stopFlag), tt(table), mode(m), ownerColor(owner) {
+        repetitionStack.reserve(gameHistory.size() + MAX_PLY);
+        repetitionCounts.reserve(gameHistory.size() + MAX_PLY);
+        for (const Position& position : gameHistory) pushRepetitionKey(repetitionHash(position));
+        repetitionContextSensitive = repeatedPositionKeys > 0;
+    }
+
+    void pushRepetitionKey(uint64_t key) {
+        repetitionStack.push_back(key);
+        int& count = repetitionCounts[key];
+        if (count == 1) {
+            ++repeatedPositionKeys;
+            repetitionContextSensitive = true;
+        }
+        ++count;
+    }
+
+    void popRepetitionKey() {
+        if (repetitionStack.empty()) return;
+        const uint64_t key = repetitionStack.back();
+        repetitionStack.pop_back();
+        auto it = repetitionCounts.find(key);
+        if (it == repetitionCounts.end()) return;
+        if (it->second == 2) --repeatedPositionKeys;
+        if (--it->second == 0) repetitionCounts.erase(it);
+    }
 
     bool shouldStop() {
         if (stop.load(std::memory_order_relaxed)) return true;
@@ -928,13 +1138,41 @@ public:
         return true;
     }
 
-    int quiescence(const Position& p, int alpha, int beta, int ply) {
+    bool repetitionDraw(const Position& p, int ply, int& score) {
+        const uint64_t key = repetitionHash(p);
+        const auto found = repetitionCounts.find(key);
+        if (found == repetitionCounts.end() || found->second < 3) return false;
+
+        repetitionDetected = true;
+        if (inCheck(p, p.side) && legalMoves(p).empty()) score = -MATE + ply;
+        else score = 0;
+        return true;
+    }
+
+    int searchChild(const Position& child, int depth, int alpha, int beta, int ply) {
+        pushRepetitionKey(repetitionHash(child));
+        const int score = negamax(child, depth, alpha, beta, ply);
+        popRepetitionKey();
+        return score;
+    }
+
+    int searchQuiescenceChild(const Position& child, int alpha, int beta, int ply,
+                              int quietChecksRemaining) {
+        pushRepetitionKey(repetitionHash(child));
+        const int score = quiescence(child, alpha, beta, ply, quietChecksRemaining);
+        popRepetitionKey();
+        return score;
+    }
+
+    int quiescence(const Position& p, int alpha, int beta, int ply, int quietChecksRemaining = 2) {
         selDepth = std::max(selDepth, ply);
         ++nodes;
         if (shouldStop()) return evaluate(p, mode, ownerColor);
         int terminalScore = 0;
         if (drawTerminal(p, ply, terminalScore)) return terminalScore;
+        if (repetitionDraw(p, ply, terminalScore)) return terminalScore;
         if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
+
         const bool check = inCheck(p, p.side);
         int stand = -INF;
         if (!check) {
@@ -942,29 +1180,38 @@ public:
             if (stand >= beta) return beta;
             if (stand > alpha) alpha = stand;
         }
+
         auto moves = legalMoves(p);
         if (moves.empty()) return check ? -MATE + ply : 0;
         if (!check) {
             moves.erase(std::remove_if(moves.begin(), moves.end(), [&](const Move& m) {
-                return p.board[m.to] == EMPTY && !(m.flags & FLAG_EP) && !m.promo;
+                const bool quiet = p.board[m.to] == EMPTY && !(m.flags & FLAG_EP) && !m.promo;
+                if (!quiet) return false;
+                if (quietChecksRemaining <= 0) return true;
+                const Position q = makeMove(p, m);
+                return !inCheck(q, q.side);
             }), moves.end());
         }
+
         orderMoves(p, moves, Move{}, ply);
         for (const Move& m : moves) {
             if (shouldStop()) break;
             const Position q = makeMove(p, m);
-            const int score = -quiescence(q, -beta, -alpha, ply + 1);
+            const bool quiet = p.board[m.to] == EMPTY && !(m.flags & FLAG_EP) && !m.promo;
+            const bool quietCheck = quiet && inCheck(q, q.side);
+            const int nextQuietChecks = std::max(0, quietChecksRemaining - (quietCheck ? 1 : 0));
+            const int score = -searchQuiescenceChild(q, -beta, -alpha, ply + 1, nextQuietChecks);
             if (score >= beta) return beta;
             if (score > alpha) alpha = score;
         }
         return alpha;
     }
-
     int negamax(const Position& p, int depth, int alpha, int beta, int ply) {
         selDepth = std::max(selDepth, ply);
         if (shouldStop()) return evaluate(p, mode, ownerColor);
         int terminalScore = 0;
         if (drawTerminal(p, ply, terminalScore)) return terminalScore;
+        if (repetitionDraw(p, ply, terminalScore)) return terminalScore;
         if (ply >= MAX_PLY - 1) return evaluate(p, mode, ownerColor);
         if (depth <= 0) return quiescence(p, alpha, beta, ply);
         ++nodes;
@@ -972,7 +1219,7 @@ public:
         const uint64_t key = searchHash(p, mode, ownerColor);
         TTEntry& entry = tt[key & (TT_SIZE - 1)];
         Move ttMove{};
-        if (entry.key == key) {
+        if (!repetitionContextSensitive && !repetitionDetected && entry.key == key) {
             ttMove = entry.best;
             if (entry.depth >= depth) {
                 const int ttScore = entry.score > MATE - 1000 ? entry.score - ply : entry.score < -MATE + 1000 ? entry.score + ply : entry.score;
@@ -998,10 +1245,10 @@ public:
             const bool givesCheck = inCheck(q, q.side);
             // Conservative late-move reduction: never reduce a checking move.
             if (depth >= 3 && moveCount > 4 && !check && !givesCheck && p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP)) {
-                score = -negamax(q, depth - 2, -alpha - 1, -alpha, ply + 1);
-                if (score > alpha) score = -negamax(q, depth - 1, -beta, -alpha, ply + 1);
+                score = -searchChild(q, depth - 2, -alpha - 1, -alpha, ply + 1);
+                if (score > alpha) score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
             } else {
-                score = -negamax(q, depth - 1, -beta, -alpha, ply + 1);
+                score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
             }
             if (score > bestScore) { bestScore = score; bestMove = m; }
             if (score > alpha) alpha = score;
@@ -1014,7 +1261,9 @@ public:
                 break;
             }
         }
-        if (!stop.load(std::memory_order_relaxed) && !budgetExhausted && depth >= entry.depth) {
+        if (!repetitionContextSensitive && !repetitionDetected &&
+            !stop.load(std::memory_order_relaxed) && !budgetExhausted &&
+            depth >= entry.depth) {
             entry.key = key;
             entry.best = bestMove;
             entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
@@ -1032,7 +1281,22 @@ public:
         nodeLimit = limits.nodes;
         auto legal = legalMoves(root);
         if (legal.empty()) return result;
+        if (repetitionStack.empty() || repetitionStack.back() != repetitionHash(root)) {
+            pushRepetitionKey(repetitionHash(root));
+        }
         Move previous = legal.front();
+        int rootDrawScore = 0;
+        if (repetitionDraw(root, 0, rootDrawScore)) {
+            result.best = previous;
+            result.drawClaimAvailable = true;
+            result.score = rootDrawScore;
+            result.depth = 0;
+            result.nodes = nodes;
+            std::cout << "info string draw by threefold repetition" << std::endl;
+            std::cout << "info depth 0 seldepth 0 score cp " << rootDrawScore
+                      << " nodes 0 time 0 pv " << moveToUci(previous) << std::endl;
+            return result;
+        }
         result.best = previous; // UCI must still return a legal move if stop arrives before depth 1 completes.
         const auto start = std::chrono::steady_clock::now();
         if (limits.movetimeMs > 0) {
@@ -1072,6 +1336,8 @@ public:
         const int depthLimit = std::max(1, std::min(64, limits.depth));
         for (int depth = 1; depth <= depthLimit; ++depth) {
             if (stop.load(std::memory_order_relaxed)) break;
+            repetitionDetected = false;
+            repetitionContextSensitive = repeatedPositionKeys > 0;
             auto moves = legalMoves(root);
             orderMoves(root, moves, previous, 0);
             int alpha = -INF, beta = INF, bestScore = -INF;
@@ -1079,7 +1345,7 @@ public:
             for (const Move& m : moves) {
                 if (shouldStop()) break;
                 const Position q = makeMove(root, m);
-                const int score = -negamax(q, depth - 1, -beta, -alpha, 1);
+                const int score = -searchChild(q, depth - 1, -beta, -alpha, 1);
                 if (score > bestScore) { bestScore = score; bestMove = m; }
                 if (score > alpha) alpha = score;
             }
@@ -1124,8 +1390,7 @@ public:
     int scoreAfterAcceptedSacrifice(const Position& afterCapture, int depth) {
         // After the opponent takes the offered queen it is our turn, so the score
         // is already from Fotoday's point of view at this node.
-        const int score = negamax(afterCapture, depth, -INF, INF, 0);
-        return score;
+        return searchChild(afterCapture, depth, -INF, INF, 0);
     }
 };
 
@@ -1136,6 +1401,10 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
     int bestScore = options.gambitMinScore - 1;
     int checkedCandidates = 0;
     Searcher attackSearch(searcher.stop, searcher.tt, Mode::ATTACK, ownerColor);
+    attackSearch.repetitionStack = searcher.repetitionStack;
+    attackSearch.repetitionCounts = searcher.repetitionCounts;
+    attackSearch.repeatedPositionKeys = searcher.repeatedPositionKeys;
+    attackSearch.repetitionContextSensitive = searcher.repetitionContextSensitive;
     attackSearch.deadline = searcher.deadline;
     attackSearch.hasDeadline = searcher.hasDeadline;
     if (searcher.nodeLimit > searcher.nodes) attackSearch.nodeLimit = searcher.nodeLimit - searcher.nodes;
@@ -1158,7 +1427,9 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
                 break;
             }
             const Position afterCapture = makeMove(offered, capture);
+            attackSearch.pushRepetitionKey(repetitionHash(offered));
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
+            attackSearch.popRepetitionKey();
             if (attackSearch.budgetExhausted || searcher.stop.load(std::memory_order_relaxed)) {
                 allCapturesEvaluated = false;
                 break;
@@ -1241,7 +1512,7 @@ int main() {
     Position initial;
     std::string error;
     parseFen(START_FEN, initial, error);
-    GameInput game{initial, initial, {}};
+    GameInput game{initial, initial, {}, {initial}};
     EngineOptions options;
     std::vector<TTEntry> tt(TT_SIZE);
     std::atomic<bool> stopFlag{false};
@@ -1274,7 +1545,7 @@ int main() {
             ownerColor = 0;
             sessionMode = GameModeState{};
             sessionModeValid = false;
-            game = GameInput{initial, initial, {}};
+            game = GameInput{initial, initial, {}, {initial}};
         } else if (command == "setoption") {
             stopAndJoin();
             stopFlag.store(false, std::memory_order_relaxed);
@@ -1327,7 +1598,7 @@ int main() {
             const GameModeState modeState = sessionMode;
             const Position root = game.current;
             worker = std::thread([&, root, gameCopy, limits, optionsCopy, ownerCopy, modeState]() {
-                Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy);
+                Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy, gameCopy.history);
                 const bool allowGambit = modeState.mode == Mode::HUNT &&
                     modeState.ownMoves < optionsCopy.gambitMaxMove;
                 SearchResult result = searcher.iterative(root, limits, &optionsCopy, allowGambit);
@@ -1336,7 +1607,8 @@ int main() {
                 if (result.queenOffer.from >= 0) {
                     selected = result.queenOffer;
                     deliberateQueenOffer = true;
-                } else if (allowGambit && !stopFlag.load(std::memory_order_relaxed)) {
+                } else if (allowGambit && !result.drawClaimAvailable &&
+                           !stopFlag.load(std::memory_order_relaxed)) {
                     const auto rootMoves = legalMoves(root);
                     const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
                     if (gambit.from >= 0) {
@@ -1347,7 +1619,8 @@ int main() {
                 }
 
                 GameModeState nextMode = modeState;
-                if (nextMode.mode == Mode::HUNT && selected.from >= 0 && selected.to >= 0) {
+                if (nextMode.mode == Mode::HUNT && !result.drawClaimAvailable &&
+                    selected.from >= 0 && selected.to >= 0) {
                     ++nextMode.ownMoves;
                     if (deliberateQueenOffer) {
                         const Position afterMove = makeMove(root, selected);
