@@ -1158,7 +1158,7 @@ public:
 
     int searchQuiescenceChild(const Position& child, int alpha, int beta, int ply,
                               int quietChecksRemaining) {
-        pushRepetitionKey(hashPosition(child));
+        pushRepetitionKey(repetitionHash(child));
         const int score = quiescence(child, alpha, beta, ply, quietChecksRemaining);
         popRepetitionKey();
         return score;
