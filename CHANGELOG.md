@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.0 — 2026-12-24
+
+- Established the first major release of Fotoday's three-phase strategy: Gambit Hunt, Royal Attack, and Royal Fortress.
+- Kept Gambit Hunt active through Fotoday's first 20 moves and reserved part of timed and node-limited search budgets for queen-offer evaluation.
+- Added periodic queen-offer scans during unbounded UCI searches.
+- Preserved the selected strategic phase across FEN-only UCI position updates; Attack and Fortress remain locked until `ucinewgame`.
+- Strengthened Attack-mode scoring for enemy-piece pressure and favorable attacker-to-defender ratios.
+- Strengthened Fortress-mode scoring for defended material and penalties on unsupported or threatened pieces.
+- Corrected checkmate precedence at the 50-move threshold and applied the draw check in quiescence search.
+- Added recognition for common insufficient-material positions.
+- Improved transposition-table replacement, bounded move-history scoring, and made UCI position parsing transactional.
+- Expanded regression coverage for mode transitions, the 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw rules, and malformed position commands.
+- Added Linux C++17 GitHub Actions build and test validation.
+
 ## 0.2.0 — 2026-12-23
 
 - Tightened the queen-offer acceptance floor and opportunity-cost guard.
