@@ -1,5 +1,6 @@
 {
   "name": "Fotoday - The Royal Gambiteer",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "hostRequirements": {
     "cpus": 2,
     "memory": "8gb",
@@ -7,9 +8,10 @@
   },
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:4": {
-      "moby": true
+      "moby": true,
+      "enableNonRootDocker": true
     }
   },
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y python3 python3-pip curl ca-certificates && curl -LsSf https://astral.sh/uv/install.sh | sh",
+  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y build-essential python3 python3-pip curl ca-certificates",
   "remoteUser": "vscode"
 }

@@ -36,7 +36,12 @@ try:
     result = read_until("bestmove ")
     move = result.strip().split("bestmove ")[-1].split()[0]
     assert move != "0000", result
-    print("UCI handshake, perft 1-3, and legal bestmove: PASS")
+    depth_lines = [line for line in result.splitlines() if line.startswith("info depth ")]
+    assert depth_lines and any(int(line.split("seldepth ", 1)[1].split()[0]) > 0 for line in depth_lines), result
+    # The opening evaluator should prefer developing/central moves over an
+    # unmotivated first-move edge-pawn push in the initial position.
+    assert move not in {"a2a3", "a2a4", "h2h3", "h2h4"}, result
+    print("UCI handshake, perft 1-3, seldepth, opening move, and legal bestmove: PASS")
 finally:
     try:
         send("quit")
