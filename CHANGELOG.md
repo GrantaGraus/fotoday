@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Added threefold-repetition detection using the position history supplied by UCI move lists, including a root-position draw score; the engine continues to emit a legal UCI best move.
+- Extended quiescence search with a bounded allowance for quiet checking moves.
+- Tightened FEN validation for exact king counts, promotion-rank pawns, duplicate or board-inconsistent castling rights, en-passant consistency, adjacent kings, move counters, and extra fields.
+- Made Royal Attack target pressure and Royal Fortress exposure weighting more sensitive to the cheapest attacking piece rather than relying only on raw attacker counts.
+- Added regression tests for repetition history and malformed/valid FEN edge cases.
+
 ## 1.0.0 — 2026-12-24
 
 - Established the first major release of Fotoday's three-phase strategy: Gambit Hunt, Royal Attack, and Royal Fortress.
