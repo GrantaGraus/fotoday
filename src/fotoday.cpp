@@ -920,9 +920,10 @@ public:
             if (score > bestScore) { bestScore = score; bestMove = m; }
             if (score > alpha) alpha = score;
             if (alpha >= beta) {
-                if (p.board[m.to] == EMPTY && !m.promo && ply < MAX_PLY) {
+                if (p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP) && ply < MAX_PLY) {
                     if (!(m == killers[ply][0])) { killers[ply][1] = killers[ply][0]; killers[ply][0] = m; }
-                    history[p.side == 1 ? 0 : 1][m.from][m.to] += depth * depth;
+                    int& historyScore = history[p.side == 1 ? 0 : 1][m.from][m.to];
+                    historyScore = std::min(500'000, historyScore + depth * depth);
                 }
                 break;
             }
