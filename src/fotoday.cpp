@@ -681,7 +681,6 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
     // Threat accounting is deliberately conservative.  It does not replace
     // tactical search, but discourages leaving valuable pieces en prise.
     int fortressRisk[2] = {0, 0};
-    int protectedCount[2] = {0, 0};
     int defendedMaterial[2] = {0, 0};
     int looseMaterial[2] = {0, 0};
     for (int sq = 0; sq < 64; ++sq) {
@@ -692,7 +691,6 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         const int attackers = countAttackers(p, sq, -color);
         const int defenders = countAttackers(p, sq, color);
         if (defenders > 0) {
-            ++protectedCount[idx];
             defendedMaterial[idx] += value;
         } else {
             looseMaterial[idx] += value;
