@@ -1,39 +1,25 @@
-# Fotoday 0.2.0 — The Royal Gambiteer
+# Fotoday 1.0.0 — The Royal Gambiteer
 
-Fotoday is an experimental C++17 UCI chess engine built around a distinctive queen-offer strategy. Its identity is expressed through three persistent phases:
+Fotoday is a C++17 UCI chess engine built around a distinctive queen-offer strategy. Its game plan has three persistent phases:
 
-1. **Gambit Hunt** — during Fotoday's first 20 moves, it looks for a queen move that deliberately allows a legal capture. It does not offer the queen merely because it can be taken: it searches the resulting position after the opponent's best available queen capture and only accepts offers that pass both a minimum evaluation and an opportunity-cost test.
-2. **Royal Attack** — if the opponent accepts an identified queen offer, Fotoday enters this mode for the rest of the game. Its evaluation gives additional weight to pressure on enemy pieces, active pieces, and attacks around the opposing king.
-3. **Royal Fortress** — if the opponent declines an identified offer, or Fotoday reaches its move limit without a qualifying offer, it enters this mode for the rest of the game. Its evaluation places greater emphasis on defended material, loose pieces, queen safety, and king shelter.
+1. **Gambit Hunt** — during Fotoday's first 20 moves, it searches for a queen move that deliberately allows a legal capture. A candidate must pass a minimum post-acceptance evaluation and an opportunity-cost check against the normal best move. The engine evaluates every legal capture of the offered queen and uses the worst result when judging whether the sacrifice is acceptable.
+2. **Royal Attack** — if the opponent accepts a deliberate queen offer, Fotoday switches to this mode for the rest of the game. Its evaluation rewards pressure on enemy pieces, favorable attacker-to-defender ratios, active pieces, and attacks around the opposing king.
+3. **Royal Fortress** — if the opponent declines a deliberate offer, or Gambit Hunt expires without one, Fotoday switches to this mode for the rest of the game. Its evaluation rewards defended material and penalizes unsupported or exposed pieces, with additional emphasis on queen safety and king shelter.
 
-The goal is a recognizably ambitious gambit-seeking engine that becomes either relentless after acceptance or structurally careful after refusal. The modes are strategic preferences, not permission to ignore tactics: the ordinary search still evaluates legal moves and tactical consequences.
+The strategic phase is retained across normal UCI position updates, including GUIs that send only a FEN instead of the full move history. A phase change is permanent until the GUI starts a new game with `ucinewgame`.
 
-**Status:** 0.2.0 is a stronger and more carefully tested prototype, not a 2627-Elo engine and not yet a tournament-strength release. The target rating is an aspiration that must be demonstrated through large, controlled match sets; no rating is claimed here.
+**Version 1.0.0** is the first major release of The Royal Gambiteer. It establishes the engine's intended three-phase behavior and a regression-tested Linux build. It does not claim a particular Elo rating or perfect chess-rule coverage; the remaining limitations are listed below.
 
-## What's improved in 0.2.0
+## What's included in 1.0.0
 
-- **Safer queen offers.** The default post-acceptance search is increased from depth 3 to depth 5 (configurable up to 6). Fotoday checks every legal opponent capture of the offered queen and judges the worst result for itself. The default acceptance floor is tightened from -750 to -200 centipawns, and the maximum opportunity cost is tightened from 450 to 250 centipawns.
-- **Mode-aware transposition table.** Search entries are now keyed by strategic mode, engine color, and the half-move clock as well as the board position. A score from Gambit Hunt can no longer be reused as if it came from Royal Attack or Royal Fortress.
-- **More meaningful strategic evaluation.** Added piece-threat accounting, a stronger Fortress penalty for exposed material and threatened queens, more detailed Attack pressure, rook-file activity, bishop-pair value, and basic isolated/doubled-pawn terms.
-- **Safer search reductions.** Late-move reductions no longer reduce quiet moves that give check.
-- **Correct UCI time behavior.** Clock- and movetime-based searches may iterate up to depth 64 and stop at the time budget instead of silently stopping at the old default depth 6. A bare `go` searches until `stop`, and an early stop still returns a legal fallback move.
-- **Expanded regression tests.** The suite checks standard perft positions, the queen-offer gate, accepted and declined responses, persistent modes, an exposed-queen Fortress position, timed search, and early-stop behavior.
-
-## Unreleased development changes
-
-The `development/1.0.0` branch currently includes these fixes on top of 0.2.0:
-
-- Checkmate now takes priority over the 50-move draw threshold, and the threshold is checked in both the main search and quiescence search.
-- Common insufficient-material positions are scored as draws, including bare kings, a lone bishop or knight versus a king, and bishop-only positions where all bishops occupy the same square color.
-- Transposition-table replacement preserves deeper entries when a shallower search reaches the same table slot.
-- Quiet-move history scores are bounded, and en-passant captures are excluded from the killer-move heuristic.
-- UCI `position` commands are parsed transactionally: an invalid FEN or move history leaves the previous position intact.
-- Gambit Hunt now retains part of timed and node-limited search budgets for queen-offer analysis; unbounded searches periodically inspect offers between completed iterations.
-- The phase is preserved when GUIs send FEN-only updates. A deliberate queen offer is resolved after the opponent's reply, and Attack/Fortress remains locked until `ucinewgame`.
-- Royal Attack gives more weight to pressure on every enemy piece and to favorable attacks. Royal Fortress rewards defended material and penalizes unsupported or exposed pieces more strongly.
-- Regression tests cover FEN-only transitions, the exact 20-move boundary, unbounded Gambit Hunt, and the earlier draw/parser cases. GitHub Actions builds and tests on Linux with C++17.
-
-This is development work, not a 1.0.0 release declaration. Additional rules coverage, strength testing, and release validation remain outstanding.
+- **Queen-offer search.** Fotoday searches for qualifying queen offers during its first 20 moves. The default post-acceptance search depth is 5, configurable up to 6. Every legal capture of the offered queen is evaluated, and the worst acceptance result is compared with the configured minimum score and opportunity-cost threshold.
+- **Search budget for Gambit Hunt.** Timed and node-limited searches reserve part of their budget for queen-offer analysis. Unbounded searches periodically inspect candidates between completed search iterations.
+- **Persistent strategic phases.** Accepting a deliberate queen offer selects Royal Attack; declining it selects Royal Fortress. The selected phase survives FEN-only UCI updates and remains locked until `ucinewgame`.
+- **Stronger mode evaluations.** Royal Attack puts more weight on attacks against enemy pieces and favorable pressure. Royal Fortress rewards defended material and penalizes unsupported or threatened pieces more strongly.
+- **More robust search and UCI handling.** The engine preserves deeper transposition-table entries against shallower replacements, bounds move-history scores, prioritizes checkmate over the 50-move draw threshold, and checks the threshold in quiescence search.
+- **Safer position updates.** Invalid FEN or move-history input no longer leaves the live game position partially changed.
+- **Draw recognition.** The search recognizes common insufficient-material cases, including bare kings, a lone minor piece against a bare king, and bishop-only positions where every bishop is on the same square color.
+- **Regression testing and CI.** The suite checks standard perft positions, queen-offer selection, accepted and declined transitions, phase persistence, the exact 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw handling, and transactional UCI position parsing. GitHub Actions builds the engine with C++17 and runs the suite on Linux.
 
 ## Build and test
 
@@ -66,7 +52,7 @@ position startpos
 go depth 4
 ```
 
-`go depth 4` is a quick development check, not a recommended playing-strength setting. Chess GUIs and match managers normally send a clock or `movetime`; Fotoday now searches iteratively up to its safety depth limit and uses the supplied time budget. A bare `go` runs until the GUI sends `stop`.
+The UCI handshake identifies the engine as `Fotoday 1.0.0`. `go depth 4` is a quick development check, not a recommended playing-strength setting. Chess GUIs and match managers normally send a clock or `movetime`; Fotoday searches iteratively up to its safety depth limit and uses the supplied time budget. A bare `go` runs until the GUI sends `stop`.
 
 The engine also accepts the diagnostic `perft` command used by the tests:
 
@@ -97,36 +83,46 @@ setoption name GambitOpportunityCost value 250
 setoption name SacrificeSearchDepth value 5
 ```
 
-These are deliberately more conservative defaults than 0.1.1. Fotoday may offer its queen less often, but the intention is to reject obviously unsound offers rather than sacrifice simply to satisfy a theme.
+These settings make queen offers selective rather than automatic. Fotoday may decline to sacrifice when no candidate passes its configured acceptance and opportunity-cost checks.
 
 ## Build the Docker image
 
-The MachinePlay upload flow builds the Dockerfile in the current project directory. You can pre-build and verify it in an environment with Docker available:
+The runtime image is tagged as `fotoday:1.0.0` and includes OCI title, description, and version labels.
 
 ```bash
-docker build --platform linux/amd64 -t fotoday:0.2.0 .
+docker build --platform linux/amd64 -t fotoday:1.0.0 .
 ```
 
-Then use the MachinePlay CLI from this directory:
+To upload the image through MachinePlay, run the CLI from this directory:
 
 ```bash
 machineplay login
 machineplay upload
 ```
 
-At the prompts, press Enter to accept the lowercase engine name `fotoday`, and enter a new version label such as `0.2.0`. MachinePlay's CLI may change while its service is in early access, so follow the live prompts. Keep API tokens private; never paste them into chat or commit them to Git.
+At the prompts, use the lowercase engine name `fotoday` and version label `1.0.0`. MachinePlay's CLI may change, so follow its live prompts. Keep API tokens private; never paste them into chat or commit them to Git.
 
 ## Known limitations
 
-- This is still a home-built alpha engine with a handcrafted evaluation function. It does not use NNUE, tablebases, or a mature opening book.
-- Threefold repetition detection and complete draw-claim handling are not fully implemented. Common insufficient-material cases are recognized, but dead-position detection is not yet exhaustive.
-- The move generator has passed the included standard perft positions, but that is not exhaustive proof of correctness for every legal chess position.
-- The strategic mode evaluations are heuristics. A mode label confirms which evaluation profile is active; it does not prove that every move is tactically sound or that the engine behaves perfectly aggressively/defensively.
-- No 2627 rapid Elo level is claimed. Establishing that would require thousands of games against calibrated opponents, fixed hardware/time controls, confidence intervals, and further search/evaluation work.
+- Fotoday uses a handcrafted evaluation function. It does not include NNUE, tablebases, or a mature opening book.
+- Threefold repetition detection and complete draw-claim handling are not implemented. Common insufficient-material cases are recognized, but dead-position detection is not exhaustive.
+- The move generator passes the included standard perft positions, but those tests are not exhaustive proof of correctness for every legal chess position.
+- Royal Attack and Royal Fortress are evaluation preferences, not guarantees. The engine cannot make every enemy move dangerous or make every capture of its pieces impossible; tactical search and opponent choices still matter.
+- No 2627 rapid Elo rating is claimed. A defensible rating would require large match sets against calibrated opponents with controlled hardware and time controls.
 
 ## Version history
 
-### 0.2.0
+### 1.0.0 — 2026-12-24
+
+- Established the first major release of Fotoday's Gambit Hunt, Royal Attack, and Royal Fortress strategy.
+- Added persistent phase tracking across FEN-only UCI position updates.
+- Reserved timed and node-limited search budget for queen-offer analysis and added periodic offer scans to unbounded search.
+- Strengthened Attack-mode pressure and Fortress-mode material protection.
+- Corrected draw/checkmate ordering and added common insufficient-material recognition.
+- Hardened transposition-table replacement, move-history scoring, and transactional UCI position parsing.
+- Expanded regression coverage and added Linux C++17 GitHub Actions validation.
+
+### 0.2.0 — 2026-12-23
 
 - Tightened queen-sacrifice evaluation and increased its default tactical search depth.
 - Added mode- and clock-aware transposition-table keys.
