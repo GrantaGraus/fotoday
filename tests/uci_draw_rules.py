@@ -76,7 +76,7 @@ INSUFFICIENT_MATERIAL = (
 )
 for fen in INSUFFICIENT_MATERIAL:
     output = run_search(fen, 1)
-    scores = re.findall(r"^info depth \\d+.*? score cp (-?\\d+)", output, re.MULTILINE)
+    scores = re.findall(r"^info depth \d+.*? score cp (-?\d+)", output, re.MULTILINE)
     if not scores or int(scores[-1]) != 0:
         raise AssertionError(
             f"Expected insufficient material to score as a draw for {fen}; got:\\n{output}"
