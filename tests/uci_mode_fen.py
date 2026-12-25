@@ -6,7 +6,7 @@ import sys
 BIN = sys.argv[1] if len(sys.argv) > 1 else "./fotoday"
 OPENING = "7k/8/8/3q4/R7/8/8/KQ6 w - - 0 1"
 ACCEPTED_FEN = "7k/8/8/8/R7/8/q7/K7 w - - 0 2"
-DECLINED_FEN = "7k/8/3q4/8/R7/8/8/K7 w - - 1 2"
+DECLINED_FEN = "7k/8/3q4/8/R7/8/Q7/K7 w - - 1 2"
 
 
 def send(p, command):
