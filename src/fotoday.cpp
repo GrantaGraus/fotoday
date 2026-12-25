@@ -562,6 +562,19 @@ GameModeState inferMode(const GameInput& game, int ownerColor, int maxMoves) {
     return state;
 }
 
+// Preserve the phase when a GUI supplies only a current FEN instead of the
+// complete move history. Once an offered queen's opponent has moved, the
+// queen's presence distinguishes a declined offer from an accepted one.
+void advanceModeFromPosition(GameModeState& state, const Position& position, int ownerColor) {
+    if (state.mode != Mode::HUNT || !state.pendingOffer || ownerColor == 0) return;
+    if (position.side != ownerColor) return; // The opponent has not replied yet.
+    const bool queenSurvived = state.pendingSquare >= 0 && state.pendingSquare < 64 &&
+        position.board[state.pendingSquare] == makePiece(ownerColor, QUEEN);
+    state.mode = queenSurvived ? Mode::FORTRESS : Mode::ATTACK;
+    state.pendingOffer = false;
+    state.pendingSquare = -1;
+}
+
 int pieceValue(int type) {
     switch (type) { case PAWN: return 100; case KNIGHT: return 320; case BISHOP: return 335; case ROOK: return 500; case QUEEN: return 950; default: return 0; }
 }
@@ -1150,6 +1163,8 @@ int main() {
     std::atomic<bool> stopFlag{false};
     std::thread worker;
     int ownerColor = 0;
+    GameModeState sessionMode;
+    bool sessionModeValid = false;
     bool quit = false;
 
     auto stopAndJoin = [&]() {
@@ -1173,6 +1188,8 @@ int main() {
             stopFlag.store(false, std::memory_order_relaxed);
             std::fill(tt.begin(), tt.end(), TTEntry{});
             ownerColor = 0;
+            sessionMode = GameModeState{};
+            sessionModeValid = false;
             game = GameInput{initial, initial, {}};
         } else if (command == "setoption") {
             stopAndJoin();
@@ -1194,6 +1211,8 @@ int main() {
             stopFlag.store(false, std::memory_order_relaxed);
             if (!parsePositionCommand(line, game, error)) {
                 std::cout << "info string position error: " << error << std::endl;
+            } else if (sessionModeValid) {
+                advanceModeFromPosition(sessionMode, game.current, ownerColor);
             }
         } else if (command == "go") {
             stopAndJoin();
@@ -1203,7 +1222,11 @@ int main() {
             const EngineOptions optionsCopy = options;
             if (ownerColor == 0) ownerColor = game.current.side;
             const int ownerCopy = ownerColor;
-            const GameModeState modeState = inferMode(gameCopy, ownerCopy, optionsCopy.gambitMaxMove);
+            if (!sessionModeValid) {
+                sessionMode = inferMode(gameCopy, ownerCopy, optionsCopy.gambitMaxMove);
+                sessionModeValid = true;
+            }
+            const GameModeState modeState = sessionMode;
             const Position root = game.current;
             worker = std::thread([&, root, gameCopy, limits, optionsCopy, ownerCopy, modeState]() {
                 Searcher searcher(stopFlag, tt, modeState.mode, ownerCopy);
@@ -1214,11 +1237,29 @@ int main() {
                     const Move gambit = findReasonableQueenSacrifice(root, rootMoves, ownerCopy, result.score, searcher, optionsCopy);
                     if (gambit.from >= 0) {
                         selected = gambit;
-                        std::cout << "info string mode remains GAMBIT_HUNT until the opponent responds" << std::endl;
+                        std::cout << "info string Fotoday found a queen offer; awaiting the opponent's response" << std::endl;
                     }
                 }
-                std::cout << "info string Fotoday mode " << modeName(modeState.mode)
-                          << "; own moves completed " << modeState.ownMoves << std::endl;
+
+                GameModeState nextMode = modeState;
+                if (nextMode.mode == Mode::HUNT) {
+                    ++nextMode.ownMoves;
+                    const Position afterMove = makeMove(root, selected);
+                    int offeredQueenSquare = -1;
+                    if (root.board[selected.from] == makePiece(ownerCopy, QUEEN) &&
+                        queenCanBeCaptured(afterMove, ownerCopy, &offeredQueenSquare)) {
+                        nextMode.pendingOffer = true;
+                        nextMode.pendingSquare = offeredQueenSquare;
+                    }
+                    if (nextMode.ownMoves >= optionsCopy.gambitMaxMove && !nextMode.pendingOffer) {
+                        nextMode.mode = Mode::FORTRESS;
+                    }
+                }
+                sessionMode = nextMode;
+                sessionModeValid = true;
+
+                std::cout << "info string Fotoday mode " << modeName(nextMode.mode)
+                          << "; own moves completed " << nextMode.ownMoves << std::endl;
                 std::cout << "bestmove " << moveToUci(selected) << std::endl;
             });
         } else if (command == "stop") {
