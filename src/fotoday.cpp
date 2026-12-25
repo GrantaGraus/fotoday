@@ -802,6 +802,7 @@ public:
     bool hasDeadline = false;
     uint64_t nodes = 0;
     uint64_t nodeLimit = 0;
+    bool budgetExhausted = false;
     int selDepth = 0;
     Move killers[MAX_PLY][2]{};
     int history[2][64][64]{};
@@ -812,11 +813,11 @@ public:
     bool shouldStop() {
         if (stop.load(std::memory_order_relaxed)) return true;
         if (nodeLimit > 0 && nodes >= nodeLimit) {
-            stop.store(true, std::memory_order_relaxed);
+            budgetExhausted = true;
             return true;
         }
         if ((nodes & 255ULL) == 0 && hasDeadline && std::chrono::steady_clock::now() >= deadline) {
-            stop.store(true, std::memory_order_relaxed);
+            budgetExhausted = true;
             return true;
         }
         return false;
@@ -973,7 +974,7 @@ public:
                 break;
             }
         }
-        if (!stop.load(std::memory_order_relaxed) && depth >= entry.depth) {
+        if (!stop.load(std::memory_order_relaxed) && !budgetExhausted && depth >= entry.depth) {
             entry.key = key;
             entry.best = bestMove;
             entry.score = bestScore > MATE - 1000 ? bestScore + ply : bestScore < -MATE + 1000 ? bestScore - ply : bestScore;
@@ -985,6 +986,7 @@ public:
 
     SearchResult iterative(const Position& root, const SearchLimits& limits) {
         SearchResult result;
+        budgetExhausted = false;
         nodeLimit = limits.nodes;
         auto legal = legalMoves(root);
         if (legal.empty()) return result;
@@ -1008,6 +1010,23 @@ public:
             }
         }
 
+        // Gambit Hunt must retain enough of the UCI budget to examine actual
+        // queen offers after the normal search has found its baseline move.
+        const auto finalDeadline = deadline;
+        const bool finalHasDeadline = hasDeadline;
+        if (mode == Mode::HUNT) {
+            if (limits.nodes > 0) {
+                nodeLimit = std::max<uint64_t>(1, limits.nodes - limits.nodes / 4);
+            }
+            if (hasDeadline) {
+                const auto available = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - start).count();
+                if (available >= 8) {
+                    const auto reserve = std::max<long long>(2, available / 4);
+                    deadline -= std::chrono::milliseconds(reserve);
+                }
+            }
+        }
+
         const int depthLimit = std::max(1, std::min(64, limits.depth));
         for (int depth = 1; depth <= depthLimit; ++depth) {
             if (stop.load(std::memory_order_relaxed)) break;
@@ -1022,7 +1041,7 @@ public:
                 if (score > bestScore) { bestScore = score; bestMove = m; }
                 if (score > alpha) alpha = score;
             }
-            if (stop.load(std::memory_order_relaxed)) break;
+            if (stop.load(std::memory_order_relaxed) || budgetExhausted) break;
             previous = bestMove;
             result.best = bestMove;
             result.score = bestScore;
@@ -1035,6 +1054,13 @@ public:
                       << " time " << result.elapsedMs
                       << " pv " << moveToUci(bestMove) << std::endl;
             if (std::abs(bestScore) > MATE - 1000) break;
+        }
+        if (mode == Mode::HUNT) {
+            // Restore the full remaining budget for the queen-offer evaluation.
+            nodeLimit = limits.nodes;
+            deadline = finalDeadline;
+            hasDeadline = finalHasDeadline;
+            budgetExhausted = false;
         }
         return result;
     }
