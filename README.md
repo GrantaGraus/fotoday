@@ -19,6 +19,19 @@ The goal is a recognizably ambitious gambit-seeking engine that becomes either r
 - **Correct UCI time behavior.** Clock- and movetime-based searches may iterate up to depth 64 and stop at the time budget instead of silently stopping at the old default depth 6. A bare `go` searches until `stop`, and an early stop still returns a legal fallback move.
 - **Expanded regression tests.** The suite checks standard perft positions, the queen-offer gate, accepted and declined responses, persistent modes, an exposed-queen Fortress position, timed search, and early-stop behavior.
 
+## Unreleased development changes
+
+The `development/1.0.0` branch currently includes these fixes on top of 0.2.0:
+
+- Checkmate now takes priority over the 50-move draw threshold, and the threshold is checked in both the main search and quiescence search.
+- Common insufficient-material positions are scored as draws, including bare kings, a lone bishop or knight versus a king, and bishop-only positions where all bishops occupy the same square color.
+- Transposition-table replacement preserves deeper entries when a shallower search reaches the same table slot.
+- Quiet-move history scores are bounded, and en-passant captures are excluded from the killer-move heuristic.
+- UCI `position` commands are parsed transactionally: an invalid FEN or move history leaves the previous position intact.
+- The regression suite covers these cases, and GitHub Actions builds the engine and runs the suite on Linux with C++17.
+
+This is development work, not a 1.0.0 release declaration. Additional rules coverage, strength testing, and release validation remain outstanding.
+
 ## Build and test
 
 Requirements: a C++17 compiler, GNU Make, and pthreads.
@@ -32,7 +45,7 @@ make test
 The test suite should end with:
 
 ```text
-All smoke and mode-transition tests passed.
+All smoke, protocol, and draw-rule regression tests passed.
 ```
 
 ## Run as a UCI engine
@@ -103,7 +116,7 @@ At the prompts, press Enter to accept the lowercase engine name `fotoday`, and e
 ## Known limitations
 
 - This is still a home-built alpha engine with a handcrafted evaluation function. It does not use NNUE, tablebases, or a mature opening book.
-- Threefold repetition detection, complete draw-claim handling, and insufficient-material recognition are not fully implemented in the search.
+- Threefold repetition detection and complete draw-claim handling are not fully implemented. Common insufficient-material cases are recognized, but dead-position detection is not yet exhaustive.
 - The move generator has passed the included standard perft positions, but that is not exhaustive proof of correctness for every legal chess position.
 - The strategic mode evaluations are heuristics. A mode label confirms which evaluation profile is active; it does not prove that every move is tactically sound or that the engine behaves perfectly aggressively/defensively.
 - No 2627 rapid Elo level is claimed. Establishing that would require thousands of games against calibrated opponents, fixed hardware/time controls, confidence intervals, and further search/evaluation work.
