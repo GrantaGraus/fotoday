@@ -682,6 +682,8 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
     // tactical search, but discourages leaving valuable pieces en prise.
     int fortressRisk[2] = {0, 0};
     int protectedCount[2] = {0, 0};
+    int defendedMaterial[2] = {0, 0};
+    int looseMaterial[2] = {0, 0};
     for (int sq = 0; sq < 64; ++sq) {
         const int pc = p.board[sq];
         if (!pc || typeOf(pc) == KING) continue;
@@ -689,7 +691,12 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         const int idx = color == 1 ? 0 : 1;
         const int attackers = countAttackers(p, sq, -color);
         const int defenders = countAttackers(p, sq, color);
-        if (defenders > 0) ++protectedCount[idx];
+        if (defenders > 0) {
+            ++protectedCount[idx];
+            defendedMaterial[idx] += value;
+        } else {
+            looseMaterial[idx] += value;
+        }
         if (attackers > 0) {
             const int value = pieceValue(typeOf(pc));
             int penalty = defenders == 0 ? value * 35 / 100 : (attackers >= defenders ? value * 10 / 100 : value * 4 / 100);
@@ -703,6 +710,7 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         const int enemy = -ownerColor;
         if (mode == Mode::ATTACK) {
             int pressure = 0, kingZone = 0, active = 0, attackedTargets = 0;
+            int favorableTargets = 0, majorTargets = 0;
             for (int sq = 0; sq < 64; ++sq) {
                 const int pc = p.board[sq];
                 if (colorOf(pc) == enemy && typeOf(pc) != KING) {
@@ -711,9 +719,21 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
                         ++attackedTargets;
                         const int defenders = countAttackers(p, sq, enemy);
                         const int val = pieceValue(typeOf(pc));
-                        pressure += 10 + std::min(24, val / 45);
-                        if (attackers > defenders) pressure += 12;
-                        if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) pressure += 8;
+                        // Reward pressure on every enemy piece, but strongly prefer
+                        // threats that cannot be comfortably met by an equal number
+                        // of defenders. High-value targets deserve extra attention.
+                        pressure += 14 + std::min(30, val / 32);
+                        if (attackers > defenders) {
+                            ++favorableTargets;
+                            pressure += 28 + std::min(44, val / 18);
+                        } else if (attackers == defenders) {
+                            pressure += 9;
+                        }
+                        if (attackers >= 2) pressure += 10;
+                        if (typeOf(pc) == QUEEN || typeOf(pc) == ROOK) {
+                            ++majorTargets;
+                            pressure += 12;
+                        }
                     }
                 }
                 if (colorOf(pc) == ownerColor && typeOf(pc) != PAWN &&
@@ -726,8 +746,10 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
                     if (f >= 0 && f < 8 && r >= 0 && r < 8 && countAttackers(p, r * 8 + f, ownerColor) > 0) ++kingZone;
                 }
             }
-            if (inCheck(p, enemy)) pressure += 75;
-            score += ownerColor * (pressure + attackedTargets * 8 + std::min(active, 5) * 14 + std::min(kingZone, 10) * 8);
+            if (inCheck(p, enemy)) pressure += 90;
+            score += ownerColor * (pressure + attackedTargets * 10 + favorableTargets * 14 +
+                                   majorTargets * 8 + std::min(active, 5) * 14 +
+                                   std::min(kingZone, 10) * 8);
         } else if (mode == Mode::FORTRESS) {
             // Fortress values defended structure and penalizes loose material,
             // with an extra premium on keeping the queen out of immediate danger.
@@ -738,7 +760,13 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
                     queenThreat = countAttackers(p, sq, ownerColor) > 0 ? 100 : 300;
                 }
             }
-            score += ownerColor * (protectedCount[ownerIdx] * 5 - fortressRisk[ownerIdx] / 3 - queenThreat);
+            // Reward material that is actively defended, penalize unsupported
+            // pieces even before an attack lands, and heavily discourage
+            // attacked pieces whose support cannot match the pressure.
+            score += ownerColor * (defendedMaterial[ownerIdx] / 18
+                                   - looseMaterial[ownerIdx] / 28
+                                   - fortressRisk[ownerIdx] / 2
+                                   - queenThreat);
             const int ks = kingSquare(p, ownerColor);
             if (ks >= 0) {
                 for (int df = -2; df <= 2; ++df) {
