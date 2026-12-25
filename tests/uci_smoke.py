@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from pathlib import Path
 import subprocess
 import sys
 
@@ -22,7 +23,8 @@ def read_until(prefix):
 try:
     send("uci")
     handshake = read_until("uciok")
-    assert "id name Fotoday" in handshake
+    version = (Path(__file__).resolve().parents[1] / "VERSION").read_text().strip()
+    assert f"id name Fotoday {version}" in handshake, handshake
     send("isready")
     read_until("readyok")
     send("position startpos")
