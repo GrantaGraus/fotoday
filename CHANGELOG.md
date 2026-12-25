@@ -1,13 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Added threefold-repetition detection using the position history supplied by UCI move lists, including a root-position draw score; the engine continues to emit a legal UCI best move.
-- Extended quiescence search with a bounded allowance for quiet checking moves.
-- Tightened FEN validation for exact king counts, promotion-rank pawns, duplicate or board-inconsistent castling rights, en-passant consistency, adjacent kings, move counters, and extra fields.
-- Made Royal Attack target pressure and Royal Fortress exposure weighting more sensitive to the cheapest attacking piece rather than relying only on raw attacker counts.
-- Added regression tests for repetition history and malformed/valid FEN edge cases.
-
 ## 1.0.0 — 2026-12-24
 
 - Established the first major release of Fotoday's three-phase strategy: Gambit Hunt, Royal Attack, and Royal Fortress.
@@ -17,10 +9,13 @@
 - Strengthened Attack-mode scoring for enemy-piece pressure and favorable attacker-to-defender ratios.
 - Strengthened Fortress-mode scoring for defended material and penalties on unsupported or threatened pieces.
 - Corrected checkmate precedence at the 50-move threshold and applied the draw check in quiescence search.
-- Added recognition for common insufficient-material positions.
+- Added recognition for common insufficient-material positions and threefold repetition when the GUI supplies move history.
+- Extended quiescence search with a bounded allowance for quiet checking moves.
+- Tightened FEN validation for exact king counts, promotion-rank pawns, duplicate or board-inconsistent castling rights, en-passant consistency, adjacent kings, move counters, and extra fields.
+- Made Royal Attack target pressure and Royal Fortress exposure weighting more sensitive to the cheapest attacking piece rather than relying only on raw attacker counts.
 - Improved transposition-table replacement, bounded move-history scoring, and made UCI position parsing transactional.
-- Expanded regression coverage for mode transitions, the 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw rules, and malformed position commands.
-- Added Linux C++17 GitHub Actions build and test validation.
+- Added regression coverage for mode transitions, the 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw rules, repetition history, FEN edge cases, and malformed position commands.
+- Added Linux C++17 GitHub Actions build, regression-suite, and versioned Docker-image validation.
 
 ## 0.2.0 — 2026-12-23
 
@@ -37,3 +32,4 @@
 ## 0.1.1
 
 - Corrected opening-phase evaluation and reported actual selective search depth.
+- Updated the Codespaces devcontainer to Ubuntu 24.04 with Docker-in-Docker support.
