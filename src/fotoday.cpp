@@ -1273,6 +1273,20 @@ int main() {
             if (!parsePositionCommand(line, game, error)) {
                 std::cout << "info string position error: " << error << std::endl;
             } else if (sessionModeValid) {
+                if (ownerColor != 0 && !game.moves.empty() && sessionMode.mode == Mode::HUNT) {
+                    const GameModeState historyMode = inferMode(game, ownerColor, options.gambitMaxMove);
+                    const int movesAlreadyCompleted = sessionMode.ownMoves;
+                    if (historyMode.mode != Mode::HUNT) {
+                        sessionMode = historyMode;
+                        sessionMode.ownMoves = std::max(sessionMode.ownMoves, movesAlreadyCompleted);
+                    } else {
+                        sessionMode.ownMoves = std::max(sessionMode.ownMoves, historyMode.ownMoves);
+                        if (historyMode.pendingOffer) {
+                            sessionMode.pendingOffer = true;
+                            sessionMode.pendingSquare = historyMode.pendingSquare;
+                        }
+                    }
+                }
                 advanceModeFromPosition(sessionMode, game.current, ownerColor);
             }
         } else if (command == "go") {
