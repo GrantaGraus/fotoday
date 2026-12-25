@@ -23,3 +23,10 @@ jobs:
 
       - name: Run regression suite
         run: make test
+
+      - name: Build and verify versioned Docker image
+        run: |
+          VERSION="$(cat VERSION)"
+          docker build --build-arg FOTODAY_VERSION="$VERSION" -t "fotoday:$VERSION" .
+          IMAGE_VERSION="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.version" }}' "fotoday:$VERSION")"
+          test "$IMAGE_VERSION" = "$VERSION"
