@@ -688,6 +688,7 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
         if (!pc || typeOf(pc) == KING) continue;
         const int color = colorOf(pc);
         const int idx = color == 1 ? 0 : 1;
+        const int value = pieceValue(typeOf(pc));
         const int attackers = countAttackers(p, sq, -color);
         const int defenders = countAttackers(p, sq, color);
         if (defenders > 0) {
@@ -696,7 +697,6 @@ int evaluateWhite(const Position& p, Mode mode, int ownerColor) {
             looseMaterial[idx] += value;
         }
         if (attackers > 0) {
-            const int value = pieceValue(typeOf(pc));
             int penalty = defenders == 0 ? value * 35 / 100 : (attackers >= defenders ? value * 10 / 100 : value * 4 / 100);
             if (typeOf(pc) == QUEEN) penalty += defenders == 0 ? 260 : 65;
             fortressRisk[idx] += penalty;
