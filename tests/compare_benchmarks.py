@@ -16,6 +16,10 @@ def load_report(path: Path) -> dict[str, Any]:
 
 
 def nps(result: dict[str, Any]) -> float:
+    # Summary records already contain the aggregate NPS value; position rows
+    # instead carry their own node count and wall-clock duration.
+    if "aggregate_nps" in result:
+        return float(result.get("aggregate_nps") or 0)
     nodes = float(result.get("nodes") or 0)
     elapsed = float(result.get("wall_time_ms") or 0)
     return nodes * 1000.0 / elapsed if elapsed > 0 else 0.0
