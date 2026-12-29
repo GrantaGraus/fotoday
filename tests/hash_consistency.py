@@ -39,7 +39,7 @@ def main() -> int:
 
     completed = subprocess.run(
         [engine],
-        input="\\n".join(commands) + "\\n",
+        input="\n".join(commands) + "\n",
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
