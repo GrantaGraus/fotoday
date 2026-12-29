@@ -84,13 +84,52 @@ def sha256_file(path: Path | None) -> str | None:
     return digest.hexdigest()
 
 
-def configure_engine(engine: chess.engine.SimpleEngine, hash_mb: int, threads: int) -> dict[str, Any]:
+def configure_engine(
+    engine: chess.engine.SimpleEngine,
+    hash_mb: int,
+    threads: int,
+    custom_options: list[str] | None = None,
+) -> dict[str, Any]:
     requested: dict[str, Any] = {}
     available = engine.options
     if "Hash" in available:
         requested["Hash"] = hash_mb
     if "Threads" in available:
         requested["Threads"] = threads
+
+    # Explicit per-engine options are parsed using the option schema advertised
+    # by the UCI engine. Unknown names and invalid values fail loudly.
+    for specification in custom_options or []:
+        name, separator, raw_value = specification.partition("=")
+        name = name.strip()
+        raw_value = raw_value.strip()
+        if not separator or not name:
+            raise ValueError(
+                f"Invalid UCI option {specification!r}; expected NAME=VALUE"
+            )
+        option = available.get(name)
+        if option is None:
+            raise ValueError(
+                f"Engine does not advertise UCI option {name!r}; available: "
+                + ", ".join(available.keys())
+            )
+        if option.is_managed():
+            raise ValueError(f"UCI option {name!r} is managed by the match runner")
+
+        if option.type == "check":
+            lowered = raw_value.lower()
+            if lowered not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
+                raise ValueError(f"Invalid boolean value for UCI option {name!r}: {raw_value!r}")
+            parsed_value: Any = lowered in {"true", "1", "yes", "on"}
+        else:
+            try:
+                parsed_value = option.parse(raw_value)
+            except Exception as exc:
+                raise ValueError(
+                    f"Invalid value for UCI option {name!r}: {raw_value!r}: {exc}"
+                ) from exc
+        requested[name] = parsed_value
+
     if requested:
         engine.configure(requested)
     return requested
@@ -253,6 +292,14 @@ def main() -> int:
     parser.add_argument("--movetime-ms", type=int, default=250, help="Fixed time per move in milliseconds")
     parser.add_argument("--hash-mb", type=int, default=128, help="Hash option when supported by both engines")
     parser.add_argument("--threads", type=int, default=1, help="Threads option when supported by each engine")
+    parser.add_argument(
+        "--engine-a-option", action="append", default=[], metavar="NAME=VALUE",
+        help="Additional UCI option for engine A (repeatable)",
+    )
+    parser.add_argument(
+        "--engine-b-option", action="append", default=[], metavar="NAME=VALUE",
+        help="Additional UCI option for engine B (repeatable)",
+    )
     parser.add_argument("--max-plies", type=int, default=300, help="Maximum total plies before a draw adjudication")
     parser.add_argument("--engine-timeout", type=float, default=60.0, help="Protocol timeout in seconds")
     parser.add_argument("--seed", type=int, default=20261229, help="Opening-order random seed")
@@ -280,8 +327,8 @@ def main() -> int:
     try:
         engine_a = chess.engine.SimpleEngine.popen_uci(command_a, timeout=args.engine_timeout)
         engine_b = chess.engine.SimpleEngine.popen_uci(command_b, timeout=args.engine_timeout)
-        options_a = configure_engine(engine_a, args.hash_mb, args.threads)
-        options_b = configure_engine(engine_b, args.hash_mb, args.threads)
+        options_a = configure_engine(engine_a, args.hash_mb, args.threads, args.engine_a_option)
+        options_b = configure_engine(engine_b, args.hash_mb, args.threads, args.engine_b_option)
         actual_a = engine_label(engine_a, args.label_a)
         actual_b = engine_label(engine_b, args.label_b)
 
