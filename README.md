@@ -1,6 +1,10 @@
-# Fotoday 1.0.0 — The Royal Gambiteer
+# Fotoday 2.0.0-dev — The Royal Gambiteer
 
-Fotoday is a C++17 UCI chess engine built around a distinctive queen-offer strategy. Its game plan has three persistent phases:
+Fotoday is an independent C++17 UCI chess engine built around a distinctive queen-offer strategy. This development branch is preparing the next major release while preserving the MIT-licensed engine and leaving the published **1.0.0** release unchanged.
+
+The current candidate adds a faster search core, per-piece attack bitboards, reversible make/unmake, stronger correctness diagnostics, reproducible benchmarks, and an optional controlled UCI match harness. These are engineering milestones, not a claim that the candidate has reached a particular Elo rating.
+
+Its game plan has three persistent phases:
 
 1. **Gambit Hunt** — during Fotoday's first 20 moves, it searches for a queen move that deliberately allows a legal capture. A candidate must pass a minimum post-acceptance evaluation and an opportunity-cost check against the normal best move. The engine evaluates every legal capture of the offered queen and uses the worst result when judging whether the sacrifice is acceptable.
 2. **Royal Attack** — if the opponent accepts a deliberate queen offer, Fotoday switches to this mode for the rest of the game. Its evaluation rewards pressure on enemy pieces, favorable attacker-to-defender ratios, active pieces, and attacks around the opposing king.
@@ -10,7 +14,7 @@ The strategic phase is retained across normal UCI position updates, including GU
 
 **Version 1.0.0** is the first major release of The Royal Gambiteer. It establishes the engine's intended three-phase behavior, hardens search and position handling, and includes a regression-tested Linux build. It does not claim a particular Elo rating or perfect chess-rule coverage; the remaining limitations are listed below.
 
-## What's included in 1.0.0
+## Legacy 1.0.0 feature set (preserved)
 
 - **Queen-offer search.** Fotoday searches for qualifying queen offers during its first 20 moves. The default post-acceptance search depth is 5, configurable up to 6. Every legal capture of the offered queen is evaluated, and the worst acceptance result is compared with the configured minimum score and opportunity-cost threshold.
 - **Search budget for Gambit Hunt.** Timed and node-limited searches reserve part of their budget for queen-offer analysis. Unbounded searches periodically inspect candidates between completed search iterations.
@@ -20,6 +24,17 @@ The strategic phase is retained across normal UCI position updates, including GU
 - **Safer position updates.** Invalid FEN or move-history input no longer leaves the live game position partially changed. FEN validation checks king counts, pawn ranks, castling rights, en-passant state, counters, and field count.
 - **Draw recognition.** The search recognizes common insufficient-material cases and threefold repetition when the GUI supplies move history. Repetition identity accounts for whether an en-passant capture is legally available.
 - **Regression testing and CI.** The suite checks standard perft positions, queen-offer selection, accepted and declined transitions, phase persistence, the exact 20-move boundary, timed/node-limited/unbounded Gambit Hunt, draw handling, repetition history, FEN validation, and transactional UCI position parsing. GitHub Actions builds the engine with C++17, runs the suite, and builds and verifies a version-labelled Docker image.
+
+## Development match testing
+
+To run a color-balanced UCI screening match and preserve PGNs, CSV results, engine hashes, and machine metadata, install the optional test dependency and follow [docs/MATCH_TESTING.md](docs/MATCH_TESTING.md):
+
+```bash
+python -m pip install -r tests/requirements-match.txt
+python tests/uci_match.py --engine-a ./fotoday --engine-b /path/to/stockfish --pairs 10 --movetime-ms 250 --hash-mb 128 --threads 1 --out-dir results/fotoday-vs-stockfish
+```
+
+The Python chess package is used only by this test harness; it is not linked into or shipped with Fotoday's MIT-licensed C++ engine. Twenty games are an initial screen, not a formal Elo rating.
 
 ## Build and test
 
@@ -52,7 +67,7 @@ position startpos
 go depth 4
 ```
 
-The UCI handshake identifies the engine as `Fotoday 1.0.0`. `go depth 4` is a quick development check, not a recommended playing-strength setting. Chess GUIs and match managers normally send a clock or `movetime`; Fotoday searches iteratively up to its safety depth limit and uses the supplied time budget. A bare `go` runs until the GUI sends `stop`.
+The development UCI handshake identifies the engine as `Fotoday 2.0.0-dev`. `go depth 4` is a quick development check, not a recommended playing-strength setting. Chess GUIs and match managers normally send a clock or `movetime`; Fotoday searches iteratively up to its safety depth limit and uses the supplied time budget. A bare `go` runs until the GUI sends `stop`.
 
 The engine also accepts the diagnostic `perft` command used by the tests:
 
@@ -87,10 +102,10 @@ These settings make queen offers selective rather than automatic. Fotoday may de
 
 ## Build the Docker image
 
-The runtime image is tagged as `fotoday:1.0.0` and includes OCI title, description, and version labels.
+The development runtime image is tagged as `fotoday:2.0.0-dev` and includes OCI title, description, and version labels. The published v1.0.0 image/tag remains separate.
 
 ```bash
-docker build --platform linux/amd64 -t fotoday:1.0.0 .
+docker build --platform linux/amd64 --build-arg FOTODAY_VERSION=2.0.0-dev -t fotoday:2.0.0-dev .
 ```
 
 To upload the image through MachinePlay, run the CLI from this directory:
@@ -100,7 +115,7 @@ machineplay login
 machineplay upload
 ```
 
-At the prompts, use the lowercase engine name `fotoday` and version label `1.0.0`. MachinePlay's CLI may change, so follow its live prompts. Keep API tokens private; never paste them into chat or commit them to Git.
+Do not upload this development build as version `1.0.0` or present it as a stable `2.0.0` release. Wait for the final review, controlled strength testing, and release approval. Keep API tokens private; never paste them into chat or commit them to Git.
 
 ## Known limitations
 
@@ -112,6 +127,16 @@ At the prompts, use the lowercase engine name `fotoday` and version label `1.0.0
 - No 2627 rapid Elo rating is claimed. A defensible rating would require large match sets against calibrated opponents with controlled hardware and time controls.
 
 ## Version history
+
+### 2.0.0-dev — 2026-12-29
+
+- Added PVS and same-runner fixed-node benchmark reporting.
+- Added incremental occupancy/per-piece bitboards and bitboard-backed attack queries, checked against the mailbox reference.
+- Added compact reversible make/unmake for move legality, perft and recursive/root search.
+- Added hash/cache/attack differential checks and make/unmake round-trip diagnostics.
+- Added an optional color-balanced UCI match runner with PGN, CSV and metadata output.
+- This is a development build, not a stable release or an Elo claim.
+
 
 ### 1.0.0 — 2026-12-24
 
