@@ -64,9 +64,9 @@ After building the engine, run the same position suite with a fixed node budget 
 make benchmark BENCH_NODES=100000
 ```
 
-This prints a JSON report with the selected move, completed depth, selective depth, node count, elapsed time, score and principal variation for each benchmark position. The suite includes an opening, a castling-rich middlegame, an endgame, a promotion/tactical position and a complex middlegame. Its FEN fullmove counters are set beyond the Gambit Hunt window so the measurements focus on the shared search core rather than the separate queen-offer budget.
+This prints a JSON report with the selected move, completed depth, selective depth, node count, elapsed time, score and principal variation for each benchmark position. The suite includes the initial position, a rook-and-pawn endgame and a king-and-pawn endgame. Higher-branching special-move and tactical positions remain in the perft correctness suite rather than the compact search benchmark. Its FEN fullmove counters are set beyond the Gambit Hunt window so the measurements focus on the shared search core rather than the separate queen-offer budget.
 
-The regression target runs a smaller 50,000-node-per-position smoke benchmark to verify that the UCI benchmark harness still works:
+The regression target runs a smaller 5,000-node-per-position smoke benchmark to verify that the UCI benchmark harness still works:
 
 ```sh
 make test
