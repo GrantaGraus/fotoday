@@ -577,6 +577,8 @@ bool parseFen(const std::string& fen, Position& p, std::string& error) {
         return false;
     }
 
+    // Build occupancy and king caches before validation uses kingSquare().
+    initializePositionCaches(p);
     const int whiteKing = kingSquare(p, 1);
     const int blackKing = kingSquare(p, -1);
     if (std::abs(fileOf(whiteKing) - fileOf(blackKing)) <= 1 &&
@@ -584,7 +586,6 @@ bool parseFen(const std::string& fen, Position& p, std::string& error) {
         error = "FEN kings cannot occupy adjacent squares";
         return false;
     }
-    initializePositionCaches(p);
     return true;
 }
 const std::string START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
