@@ -80,7 +80,9 @@ std::string moveToUci(const Move& m) {
 }
 
 struct Position {
-    std::array<int, 64> board{};
+    // Piece codes are limited to -6..+6, so 8-bit storage is sufficient.
+    // This halves or better the footprint of every copied search position.
+    std::array<int8_t, 64> board{};
     int side = 1;                 // White = +1, Black = -1
     int castling = WK | WQ | BK | BQ;
     int ep = -1;
@@ -88,6 +90,8 @@ struct Position {
     int fullmove = 1;
     uint64_t hashKey = 0;         // Incrementally maintained raw Zobrist key.
 };
+
+static_assert(sizeof(Position) <= 96, "Position should remain compact");
 
 void initializePositionHash(Position& p);
 uint64_t recomputePositionHash(const Position& p);
@@ -228,7 +232,7 @@ Position makeMove(const Position& p, const Move& m) {
     const int captured = (m.flags & FLAG_EP) ? makePiece(-p.side, PAWN) : q.board[m.to];
     q.board[m.from] = EMPTY;
     if (m.flags & FLAG_EP) q.board[m.to - 8 * p.side] = EMPTY;
-    q.board[m.to] = m.promo ? makePiece(p.side, m.promo) : moving;
+    q.board[m.to] = static_cast<int8_t>(m.promo ? makePiece(p.side, m.promo) : moving);
 
     if (m.flags & FLAG_CASTLE) {
         if (m.to > m.from) { // king side
@@ -461,7 +465,7 @@ bool parseFen(const std::string& fen, Position& p, std::string& error) {
             error = "FEN pawns cannot occupy the first or eighth rank";
             return false;
         }
-        p.board[rank * 8 + file] = makePiece(color, type);
+        p.board[rank * 8 + file] = static_cast<int8_t>(makePiece(color, type));
         if (type == KING) ++kingCounts[color == 1 ? 0 : 1];
         ++file;
     }
