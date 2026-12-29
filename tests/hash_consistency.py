@@ -24,7 +24,7 @@ def main() -> int:
     assert process.stdout is not None
 
     def send(command: str) -> None:
-        process.stdin.write(command + "\\n")
+        process.stdin.write(command + "\n")
         process.stdin.flush()
 
     def read_until(prefix: str) -> list[str]:
@@ -33,7 +33,7 @@ def main() -> int:
             line = process.stdout.readline()
             if not line:
                 raise RuntimeError("Engine exited unexpectedly: " + "".join(seen))
-            seen.append(line.rstrip("\\r\\n"))
+            seen.append(line.rstrip("\r\n"))
             if seen[-1].startswith(prefix):
                 return seen
 
