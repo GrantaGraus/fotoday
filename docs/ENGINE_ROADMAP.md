@@ -19,10 +19,11 @@ The development branch currently contains these implemented foundations:
 - Per-color occupancy bitboards, per-piece type bitboards (pawns through kings), and cached king squares, incrementally updated for ordinary moves, captures, en passant, castling and promotions.
 - Bitboard-backed pawn, knight, king and sliding-piece attack detection/attacker enumeration; the original mailbox routines remain as a differential reference.
 - Move generation iterates occupied squares rather than scanning the full board.
-- A diagnostic `hashcheck` command that compares incremental position/repetition keys, occupancy, every per-piece mask, king caches, attack answers and attacker counts against independent recomputation/reference routines.
+- Reversible make/unmake with compact undo records, now used by legal move filtering, perft and recursive search instead of copying full positions at every child.
+- A diagnostic `hashcheck` command that compares incremental position/repetition keys, occupancy, every per-piece mask, king caches, attack answers and attacker counts against independent recomputation/reference routines, and verifies every legal move fully restores its parent position.
 - CI coverage for build, regression, perft, benchmark smoke and hash consistency.
 
-These are implementation milestones, not claims of a playing-strength gain. Per-piece attack bitboards, reversible make/unmake, and controlled engine matches remain outstanding.
+These are implementation milestones, not claims of a playing-strength gain. NNUE evaluation, further sliding-attack optimization and controlled engine matches remain outstanding.
 
 ## Non-negotiable project constraints
 
