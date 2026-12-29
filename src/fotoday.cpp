@@ -97,10 +97,25 @@ struct Position {
 
 static_assert(sizeof(Position) <= 256, "Position should remain cache-conscious");
 
+struct UndoState {
+    int8_t movingPiece = EMPTY;
+    int8_t capturedPiece = EMPTY;
+    int captureSquare = -1;
+    int previousSide = 1, previousCastling = 0, previousEp = -1;
+    int previousHalfmove = 0, previousFullmove = 1;
+    uint64_t previousHashKey = 0;
+    std::array<uint64_t, 2> previousOccupancy{};
+    std::array<std::array<uint64_t, 7>, 2> previousPieceBoards{};
+    std::array<int8_t, 2> previousKingSquares{{-1, -1}};
+};
+static_assert(sizeof(UndoState) <= 192, "Undo state should remain compact");
+
 void initializePositionCaches(Position& p);
 uint64_t recomputePositionHash(const Position& p);
-uint64_t updatePositionHash(const Position& before, const Position& after,
-                            const Move& move, int moving, int captured);
+uint64_t updatePositionHash(uint64_t beforeHash, int beforeSide, int beforeCastling, int beforeEp,
+                            const Position& after, const Move& move, int moving, int captured);
+void makeMoveInPlace(Position& p, const Move& m, UndoState& undo);
+void unmakeMoveInPlace(Position& p, const Move& m, const UndoState& undo);
 
 int kingSquare(const Position& p, int color) {
     return static_cast<int>(p.kingSquares[color == 1 ? 0 : 1]);
@@ -352,82 +367,109 @@ bool inCheck(const Position& p, int color) {
     return k < 0 || isSquareAttacked(p, k, -color);
 }
 
-Position makeMove(const Position& p, const Move& m) {
-    Position q = p;
-    const int moving = q.board[m.from];
-    const int captured = (m.flags & FLAG_EP) ? makePiece(-p.side, PAWN) : q.board[m.to];
-    q.board[m.from] = EMPTY;
-    if (m.flags & FLAG_EP) q.board[m.to - 8 * p.side] = EMPTY;
-    q.board[m.to] = static_cast<int8_t>(m.promo ? makePiece(p.side, m.promo) : moving);
+void makeMoveInPlace(Position& p, const Move& m, UndoState& undo) {
+    const int moving = p.board[m.from];
+    const int captured = (m.flags & FLAG_EP) ? makePiece(-p.side, PAWN) : p.board[m.to];
+    const int captureSquare = (m.flags & FLAG_EP) ? m.to - 8 * p.side : m.to;
 
-    // Maintain the compact occupancy and king-location caches alongside the
-    // reference mailbox board. En passant removes the pawn from a different
-    // square; castling also moves the rook.
-    q.occupancy = p.occupancy;
-    q.pieceBoards = p.pieceBoards;
-    q.kingSquares = p.kingSquares;
+    undo.movingPiece = static_cast<int8_t>(moving);
+    undo.capturedPiece = static_cast<int8_t>(captured);
+    undo.captureSquare = captured == EMPTY ? -1 : captureSquare;
+    undo.previousSide = p.side;
+    undo.previousCastling = p.castling;
+    undo.previousEp = p.ep;
+    undo.previousHalfmove = p.halfmove;
+    undo.previousFullmove = p.fullmove;
+    undo.previousHashKey = p.hashKey;
+    undo.previousOccupancy = p.occupancy;
+    undo.previousPieceBoards = p.pieceBoards;
+    undo.previousKingSquares = p.kingSquares;
+
+    p.board[m.from] = EMPTY;
+    if (m.flags & FLAG_EP) p.board[captureSquare] = EMPTY;
+    const int placedPiece = m.promo ? makePiece(p.side, m.promo) : moving;
+    p.board[m.to] = static_cast<int8_t>(placedPiece);
+
     const int movingColorIndex = p.side == 1 ? 0 : 1;
     const int capturedColorIndex = 1 - movingColorIndex;
     const uint64_t fromBit = 1ULL << m.from;
     const uint64_t toBit = 1ULL << m.to;
     const int movingType = typeOf(moving);
-    const int placedPiece = m.promo ? makePiece(p.side, m.promo) : moving;
-    q.occupancy[movingColorIndex] &= ~fromBit;
-    q.occupancy[movingColorIndex] |= toBit;
-    q.pieceBoards[movingColorIndex][movingType] &= ~fromBit;
-    q.pieceBoards[movingColorIndex][typeOf(placedPiece)] |= toBit;
+    p.occupancy[movingColorIndex] &= ~fromBit;
+    p.occupancy[movingColorIndex] |= toBit;
+    p.pieceBoards[movingColorIndex][movingType] &= ~fromBit;
+    p.pieceBoards[movingColorIndex][typeOf(placedPiece)] |= toBit;
     if (captured != EMPTY) {
-        const int captureSquare = (m.flags & FLAG_EP) ? m.to - 8 * p.side : m.to;
         const uint64_t captureBit = 1ULL << captureSquare;
-        q.occupancy[capturedColorIndex] &= ~captureBit;
-        q.pieceBoards[capturedColorIndex][typeOf(captured)] &= ~captureBit;
+        p.occupancy[capturedColorIndex] &= ~captureBit;
+        p.pieceBoards[capturedColorIndex][typeOf(captured)] &= ~captureBit;
     }
-    if (typeOf(moving) == KING) q.kingSquares[movingColorIndex] = static_cast<int8_t>(m.to);
+    if (movingType == KING) p.kingSquares[movingColorIndex] = static_cast<int8_t>(m.to);
 
     if (m.flags & FLAG_CASTLE) {
-        if (m.to > m.from) { // king side
-            const int rookFrom = m.from + 3;
-            const int rookTo = m.from + 1;
-            q.board[rookTo] = q.board[rookFrom];
-            q.board[rookFrom] = EMPTY;
-        } else {             // queen side
-            const int rookFrom = m.from - 4;
-            const int rookTo = m.from - 1;
-            q.board[rookTo] = q.board[rookFrom];
-            q.board[rookFrom] = EMPTY;
-        }
         const int rookFrom = m.to > m.from ? m.from + 3 : m.from - 4;
         const int rookTo = m.to > m.from ? m.from + 1 : m.from - 1;
+        p.board[rookTo] = p.board[rookFrom];
+        p.board[rookFrom] = EMPTY;
         const uint64_t rookFromBit = 1ULL << rookFrom;
         const uint64_t rookToBit = 1ULL << rookTo;
-        q.occupancy[movingColorIndex] &= ~rookFromBit;
-        q.occupancy[movingColorIndex] |= rookToBit;
-        q.pieceBoards[movingColorIndex][ROOK] &= ~rookFromBit;
-        q.pieceBoards[movingColorIndex][ROOK] |= rookToBit;
+        p.occupancy[movingColorIndex] &= ~rookFromBit;
+        p.occupancy[movingColorIndex] |= rookToBit;
+        p.pieceBoards[movingColorIndex][ROOK] &= ~rookFromBit;
+        p.pieceBoards[movingColorIndex][ROOK] |= rookToBit;
     }
 
-    if (typeOf(moving) == KING) q.castling &= (p.side == 1 ? ~(WK | WQ) : ~(BK | BQ));
-    if (typeOf(moving) == ROOK) {
-        if (m.from == 0) q.castling &= ~WQ;
-        if (m.from == 7) q.castling &= ~WK;
-        if (m.from == 56) q.castling &= ~BQ;
-        if (m.from == 63) q.castling &= ~BK;
+    if (movingType == KING) p.castling &= (p.side == 1 ? ~(WK | WQ) : ~(BK | BQ));
+    if (movingType == ROOK) {
+        if (m.from == 0) p.castling &= ~WQ;
+        if (m.from == 7) p.castling &= ~WK;
+        if (m.from == 56) p.castling &= ~BQ;
+        if (m.from == 63) p.castling &= ~BK;
     }
     if (typeOf(captured) == ROOK) {
-        if (m.to == 0) q.castling &= ~WQ;
-        if (m.to == 7) q.castling &= ~WK;
-        if (m.to == 56) q.castling &= ~BQ;
-        if (m.to == 63) q.castling &= ~BK;
+        if (captureSquare == 0) p.castling &= ~WQ;
+        if (captureSquare == 7) p.castling &= ~WK;
+        if (captureSquare == 56) p.castling &= ~BQ;
+        if (captureSquare == 63) p.castling &= ~BK;
     }
 
-    q.ep = -1;
-    if (typeOf(moving) == PAWN && std::abs(m.to - m.from) == 16) q.ep = (m.to + m.from) / 2;
-    if (typeOf(moving) == PAWN || captured != EMPTY) q.halfmove = 0;
-    else ++q.halfmove;
-    if (p.side == -1) ++q.fullmove;
-    q.side = -p.side;
-    q.hashKey = updatePositionHash(p, q, m, moving, captured);
-    return q;
+    p.ep = -1;
+    if (movingType == PAWN && std::abs(m.to - m.from) == 16) p.ep = (m.to + m.from) / 2;
+    if (movingType == PAWN || captured != EMPTY) p.halfmove = 0;
+    else ++p.halfmove;
+    if (undo.previousSide == -1) ++p.fullmove;
+    p.side = -undo.previousSide;
+    p.hashKey = updatePositionHash(undo.previousHashKey, undo.previousSide,
+                                  undo.previousCastling, undo.previousEp,
+                                  p, m, moving, captured);
+}
+
+void unmakeMoveInPlace(Position& p, const Move& m, const UndoState& undo) {
+    if (m.flags & FLAG_CASTLE) {
+        const int rookFrom = m.to > m.from ? m.from + 3 : m.from - 4;
+        const int rookTo = m.to > m.from ? m.from + 1 : m.from - 1;
+        p.board[rookFrom] = p.board[rookTo];
+        p.board[rookTo] = EMPTY;
+    }
+    p.board[m.from] = undo.movingPiece;
+    p.board[m.to] = EMPTY;
+    if (undo.capturedPiece != EMPTY) p.board[undo.captureSquare] = undo.capturedPiece;
+    p.side = undo.previousSide;
+    p.castling = undo.previousCastling;
+    p.ep = undo.previousEp;
+    p.halfmove = undo.previousHalfmove;
+    p.fullmove = undo.previousFullmove;
+    p.hashKey = undo.previousHashKey;
+    p.occupancy = undo.previousOccupancy;
+    p.pieceBoards = undo.previousPieceBoards;
+    p.kingSquares = undo.previousKingSquares;
+}
+
+Position makeMove(const Position& p, const Move& m) {
+    Position child = p;
+    UndoState undo;
+    makeMoveInPlace(child, m, undo);
+    return child;
 }
 
 void addPawnMove(std::vector<Move>& moves, int from, int to, int flags, int color) {
@@ -550,9 +592,13 @@ std::vector<Move> legalMoves(const Position& p) {
     std::vector<Move> legal;
     const auto pseudo = pseudoMoves(p);
     legal.reserve(pseudo.size());
+    Position child = p;
     for (const Move& m : pseudo) {
-        const Position q = makeMove(p, m);
-        if (!inCheck(q, p.side)) legal.push_back(m);
+        UndoState undo;
+        makeMoveInPlace(child, m, undo);
+        const bool leavesKingSafe = !inCheck(child, p.side);
+        unmakeMoveInPlace(child, m, undo);
+        if (leavesKingSafe) legal.push_back(m);
     }
     return legal;
 }
@@ -835,44 +881,31 @@ void initializePositionCaches(Position& p) {
     p.hashKey = recomputePositionHash(p);
 }
 
-uint64_t updatePositionHash(const Position& before, const Position& after,
-                            const Move& move, int moving, int captured) {
+uint64_t updatePositionHash(uint64_t beforeHash, int beforeSide, int beforeCastling, int beforeEp,
+                            const Position& after, const Move& move, int moving, int captured) {
     const Zobrist& z = zobristTable();
-    uint64_t h = before.hashKey;
-
-    // Remove the moving piece from its source square.
+    uint64_t h = beforeHash;
     h ^= z.piece[zobristPieceIndex(moving)][move.from];
-
-    // Remove a captured piece from its actual square (en passant is not on move.to).
     if (captured != EMPTY) {
-        const int captureSquare = (move.flags & FLAG_EP)
-            ? move.to - 8 * before.side
-            : move.to;
+        const int captureSquare = (move.flags & FLAG_EP) ? move.to - 8 * beforeSide : move.to;
         h ^= z.piece[zobristPieceIndex(captured)][captureSquare];
     }
-
-    // Add the moved or promoted piece on the destination square.
-    const int placed = move.promo ? makePiece(before.side, move.promo) : moving;
+    const int placed = move.promo ? makePiece(beforeSide, move.promo) : moving;
     h ^= z.piece[zobristPieceIndex(placed)][move.to];
-
-    // Castling also relocates one rook.
     if (move.flags & FLAG_CASTLE) {
         const int rookFrom = move.to > move.from ? move.from + 3 : move.from - 4;
         const int rookTo = move.to > move.from ? move.from + 1 : move.from - 1;
-        const int rook = before.board[rookFrom];
+        const int rook = makePiece(beforeSide, ROOK);
         h ^= z.piece[zobristPieceIndex(rook)][rookFrom];
         h ^= z.piece[zobristPieceIndex(rook)][rookTo];
     }
-
-    // Side, castling rights and en-passant file are all part of the position key.
     h ^= z.side;
-    h ^= z.castle[before.castling & 15];
+    h ^= z.castle[beforeCastling & 15];
     h ^= z.castle[after.castling & 15];
-    if (before.ep >= 0) h ^= z.ep[fileOf(before.ep)];
+    if (beforeEp >= 0) h ^= z.ep[fileOf(beforeEp)];
     if (after.ep >= 0) h ^= z.ep[fileOf(after.ep)];
     return h;
 }
-
 uint64_t hashPosition(const Position& p) {
     return p.hashKey;
 }
@@ -1388,14 +1421,14 @@ public:
         return true;
     }
 
-    int searchChild(const Position& child, int depth, int alpha, int beta, int ply) {
+    int searchChild(Position& child, int depth, int alpha, int beta, int ply) {
         pushRepetitionKey(repetitionHash(child));
         const int score = negamax(child, depth, alpha, beta, ply);
         popRepetitionKey();
         return score;
     }
 
-    int searchQuiescenceChild(const Position& child, int alpha, int beta, int ply,
+    int searchQuiescenceChild(Position& child, int alpha, int beta, int ply,
                               int quietChecksRemaining) {
         pushRepetitionKey(repetitionHash(child));
         const int score = quiescence(child, alpha, beta, ply, quietChecksRemaining);
@@ -1403,7 +1436,7 @@ public:
         return score;
     }
 
-    int quiescence(const Position& p, int alpha, int beta, int ply, int quietChecksRemaining = 2) {
+    int quiescence(Position& p, int alpha, int beta, int ply, int quietChecksRemaining = 2) {
         selDepth = std::max(selDepth, ply);
         ++nodes;
         if (shouldStop()) return evaluate(p, mode, ownerColor);
@@ -1427,25 +1460,30 @@ public:
                 const bool quiet = p.board[m.to] == EMPTY && !(m.flags & FLAG_EP) && !m.promo;
                 if (!quiet) return false;
                 if (quietChecksRemaining <= 0) return true;
-                const Position q = makeMove(p, m);
-                return !inCheck(q, q.side);
+                UndoState undo;
+                makeMoveInPlace(p, m, undo);
+                const bool givesCheck = inCheck(p, p.side);
+                unmakeMoveInPlace(p, m, undo);
+                return !givesCheck;
             }), moves.end());
         }
 
         orderMoves(p, moves, Move{}, ply);
         for (const Move& m : moves) {
             if (shouldStop()) break;
-            const Position q = makeMove(p, m);
             const bool quiet = p.board[m.to] == EMPTY && !(m.flags & FLAG_EP) && !m.promo;
-            const bool quietCheck = quiet && inCheck(q, q.side);
+            UndoState undo;
+            makeMoveInPlace(p, m, undo);
+            const bool quietCheck = quiet && inCheck(p, p.side);
             const int nextQuietChecks = std::max(0, quietChecksRemaining - (quietCheck ? 1 : 0));
-            const int score = -searchQuiescenceChild(q, -beta, -alpha, ply + 1, nextQuietChecks);
+            const int score = -searchQuiescenceChild(p, -beta, -alpha, ply + 1, nextQuietChecks);
+            unmakeMoveInPlace(p, m, undo);
             if (score >= beta) return beta;
             if (score > alpha) alpha = score;
         }
         return alpha;
     }
-    int negamax(const Position& p, int depth, int alpha, int beta, int ply) {
+    int negamax(Position& p, int depth, int alpha, int beta, int ply) {
         selDepth = std::max(selDepth, ply);
         if (shouldStop()) return evaluate(p, mode, ownerColor);
         int terminalScore = 0;
@@ -1478,37 +1516,39 @@ public:
         const bool check = inCheck(p, p.side);
         for (const Move& m : moves) {
             if (shouldStop()) break;
-            const Position q = makeMove(p, m);
+            const bool quietMove = p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP);
+            UndoState undo;
+            makeMoveInPlace(p, m, undo);
             int score;
             ++moveCount;
-            const bool givesCheck = inCheck(q, q.side);
-            const bool reducible = depth >= 3 && moveCount > 4 && !check && !givesCheck &&
-                p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP);
+            const bool givesCheck = inCheck(p, p.side);
+            const bool reducible = depth >= 3 && moveCount > 4 && !check && !givesCheck && quietMove;
 
             // Principal Variation Search: search the first move with the full
             // window, then test later moves with a null window. Re-search at
             // full depth when a move improves alpha; use the full window only
             // when the null-window result is inside (alpha, beta).
             if (reducible) {
-                score = -searchChild(q, depth - 2, -alpha - 1, -alpha, ply + 1);
+                score = -searchChild(p, depth - 2, -alpha - 1, -alpha, ply + 1);
                 if (score > alpha) {
-                    score = -searchChild(q, depth - 1, -alpha - 1, -alpha, ply + 1);
+                    score = -searchChild(p, depth - 1, -alpha - 1, -alpha, ply + 1);
                     if (score > alpha && score < beta) {
-                        score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
+                        score = -searchChild(p, depth - 1, -beta, -alpha, ply + 1);
                     }
                 }
             } else if (moveCount == 1) {
-                score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
+                score = -searchChild(p, depth - 1, -beta, -alpha, ply + 1);
             } else {
-                score = -searchChild(q, depth - 1, -alpha - 1, -alpha, ply + 1);
+                score = -searchChild(p, depth - 1, -alpha - 1, -alpha, ply + 1);
                 if (score > alpha && score < beta) {
-                    score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
+                    score = -searchChild(p, depth - 1, -beta, -alpha, ply + 1);
                 }
             }
+            unmakeMoveInPlace(p, m, undo);
             if (score > bestScore) { bestScore = score; bestMove = m; }
             if (score > alpha) alpha = score;
             if (alpha >= beta) {
-                if (p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP) && ply < MAX_PLY) {
+                if (quietMove && ply < MAX_PLY) {
                     if (!(m == killers[ply][0])) { killers[ply][1] = killers[ply][0]; killers[ply][0] = m; }
                     int& historyScore = history[p.side == 1 ? 0 : 1][m.from][m.to];
                     historyScore = std::min(500'000, historyScore + depth * depth);
@@ -1534,7 +1574,8 @@ public:
         SearchResult result;
         budgetExhausted = false;
         nodeLimit = limits.nodes;
-        auto legal = legalMoves(root);
+        Position searchPosition = root;
+        auto legal = legalMoves(searchPosition);
         if (legal.empty()) return result;
         if (repetitionStack.empty() || repetitionStack.back() != repetitionHash(root)) {
             pushRepetitionKey(repetitionHash(root));
@@ -1593,14 +1634,15 @@ public:
             if (stop.load(std::memory_order_relaxed)) break;
             repetitionDetected = false;
             repetitionContextSensitive = repeatedPositionKeys > 0;
-            auto moves = legalMoves(root);
-            orderMoves(root, moves, previous, 0);
+            auto moves = legalMoves(searchPosition);
+            orderMoves(searchPosition, moves, previous, 0);
             int alpha = -INF, beta = INF, bestScore = -INF;
             Move bestMove = previous;
             int rootMoveCount = 0;
             for (const Move& m : moves) {
                 if (shouldStop()) break;
-                const Position q = makeMove(root, m);
+                UndoState undo;
+                makeMoveInPlace(searchPosition, m, undo);
                 ++rootMoveCount;
 
                 // Apply the same PVS scheme at the root: the principal move
@@ -1609,13 +1651,14 @@ public:
                 // the current principal variation.
                 int score;
                 if (rootMoveCount == 1) {
-                    score = -searchChild(q, depth - 1, -beta, -alpha, 1);
+                    score = -searchChild(searchPosition, depth - 1, -beta, -alpha, 1);
                 } else {
-                    score = -searchChild(q, depth - 1, -alpha - 1, -alpha, 1);
+                    score = -searchChild(searchPosition, depth - 1, -alpha - 1, -alpha, 1);
                     if (score > alpha && score < beta) {
-                        score = -searchChild(q, depth - 1, -beta, -alpha, 1);
+                        score = -searchChild(searchPosition, depth - 1, -beta, -alpha, 1);
                     }
                 }
+                unmakeMoveInPlace(searchPosition, m, undo);
                 if (score > bestScore) { bestScore = score; bestMove = m; }
                 if (score > alpha) alpha = score;
             }
@@ -1657,7 +1700,7 @@ public:
         return result;
     }
 
-    int scoreAfterAcceptedSacrifice(const Position& afterCapture, int depth) {
+    int scoreAfterAcceptedSacrifice(Position& afterCapture, int depth) {
         // After the opponent takes the offered queen it is our turn, so the score
         // is already from Fotoday's point of view at this node.
         return searchChild(afterCapture, depth, -INF, INF, 0);
@@ -1722,12 +1765,17 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
     return best;
 }
 
-uint64_t perft(const Position& p, int depth) {
+uint64_t perft(Position& p, int depth) {
     if (depth <= 0) return 1;
     const auto moves = legalMoves(p);
     if (depth == 1) return moves.size();
     uint64_t nodes = 0;
-    for (const Move& m : moves) nodes += perft(makeMove(p, m), depth - 1);
+    for (const Move& m : moves) {
+        UndoState undo;
+        makeMoveInPlace(p, m, undo);
+        nodes += perft(p, depth - 1);
+        unmakeMoveInPlace(p, m, undo);
+    }
     return nodes;
 }
 
@@ -1964,19 +2012,35 @@ int main() {
                 return repetitionHash(position) == referenceRepetition;
             };
 
+            auto samePosition = [](const Position& a, const Position& b) {
+                return a.board == b.board && a.side == b.side &&
+                    a.castling == b.castling && a.ep == b.ep &&
+                    a.halfmove == b.halfmove && a.fullmove == b.fullmove &&
+                    a.hashKey == b.hashKey && a.occupancy == b.occupancy &&
+                    a.pieceBoards == b.pieceBoards && a.kingSquares == b.kingSquares;
+            };
             bool valid = hashMatchesReference(game.current);
             uint64_t checked = 1;
             const auto moves = legalMoves(game.current);
             for (const Move& move : moves) {
-                const Position child = makeMove(game.current, move);
+                Position child = game.current;
+                const Position referenceChild = makeMove(game.current, move);
+                UndoState undo;
+                makeMoveInPlace(child, move, undo);
                 ++checked;
-                if (!hashMatchesReference(child)) {
+                if (!hashMatchesReference(child) || !samePosition(child, referenceChild)) {
+                    valid = false;
+                    break;
+                }
+                unmakeMoveInPlace(child, move, undo);
+                if (!samePosition(child, game.current)) {
                     valid = false;
                     break;
                 }
             }
             if (valid) {
-                std::cout << "info string hashcheck ok positions " << checked << std::endl;
+                std::cout << "info string hashcheck ok positions " << checked
+                          << " make-unmake roundtrips ok" << std::endl;
             } else {
                 std::cout << "info string hashcheck FAILED after " << checked << " positions" << std::endl;
             }
