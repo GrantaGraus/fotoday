@@ -36,13 +36,13 @@ jobs:
           FOTODAY_SOURCE_SHA: 337262bcc3ce1e021dc87f56d331385a2a13f9dc
         run: |
           mkdir -p artifacts
-          python3 tests/search_benchmark.py /tmp/fotoday-v1.0.0/fotoday --nodes 100000 --output artifacts/v1.0.0-search-benchmark.json
+          python3 tests/search_benchmark.py /tmp/fotoday-v1.0.0/fotoday --nodes 100000 --repeats 3 --output artifacts/v1.0.0-search-benchmark.json
 
       - name: Capture Fotoday 2.0.0 candidate benchmark
         env:
           FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python3 tests/search_benchmark.py ./fotoday --nodes 100000 --output artifacts/2.0.0-search-benchmark.json
+          python3 tests/search_benchmark.py ./fotoday --nodes 100000 --repeats 3 --output artifacts/2.0.0-search-benchmark.json
 
       - name: Compare fixed-node benchmark results
         run: |

@@ -8,6 +8,7 @@ import json
 import os
 import platform
 import queue
+import statistics
 import re
 import subprocess
 import threading
@@ -164,7 +165,7 @@ def main() -> int:
                         help="Path to the Fotoday UCI executable")
     parser.add_argument("--nodes", type=int, default=100_000,
                         help="Fixed node budget per position (default: 100000)")
-    parser.add_argument("--timeout", type=float, default=60.0,
+    parser.add_argument("--repeats", type=int, default=1,\n                        help="Independent trials per position (default: 1)")\n    parser.add_argument("--timeout", type=float, default=60.0,
                         help="Maximum seconds allowed for each position")
     parser.add_argument("--positions", type=Path,
                         default=Path(__file__).with_name("benchmark_positions.txt"))
@@ -181,10 +182,33 @@ def main() -> int:
     if not Path(engine).is_file():
         parser.error(f"Engine executable not found: {engine}")
 
-    results = [
-        run_search(engine, label, position, args.nodes, args.timeout)
-        for label, position in load_positions(args.positions)
-    ]
+    results = []
+    for label, position in load_positions(args.positions):
+        trials = [
+            run_search(engine, label, position, args.nodes, args.timeout)
+            for _ in range(args.repeats)
+        ]
+        trial_nps = [
+            float(trial.get("nodes") or 0) * 1000.0 / max(1.0, float(trial["wall_time_ms"]))
+            for trial in trials
+        ]
+        move_counts: dict[str, int] = {}
+        for trial in trials:
+            move = str(trial["bestmove"])
+            move_counts[move] = move_counts.get(move, 0) + 1
+        majority_move = max(move_counts, key=move_counts.get)
+        results.append({
+            "position": label,
+            "bestmove": majority_move,
+            "depth": int(statistics.median(int(trial["depth"]) for trial in trials)),
+            "seldepth": int(statistics.median(int(trial.get("seldepth") or 0) for trial in trials)),
+            "nodes": int(statistics.median(int(trial.get("nodes") or 0) for trial in trials)),
+            "engine_time_ms": round(statistics.median(float(trial.get("engine_time_ms") or 0) for trial in trials), 3),
+            "wall_time_ms": round(statistics.median(float(trial["wall_time_ms"]) for trial in trials), 3),
+            "median_nps": round(statistics.median(trial_nps), 2),
+            "repeats": len(trials),
+            "trials": trials,
+        })
     total_nodes = sum(int(result.get("nodes") or 0) for result in results)
     total_wall_ms = sum(float(result["wall_time_ms"]) for result in results)
     try:

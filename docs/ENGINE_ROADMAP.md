@@ -11,7 +11,7 @@ A 3,000+ Elo result is a long-term research and engineering target, not a promis
 The development branch currently contains these implemented foundations:
 
 - Root and interior Principal Variation Search (PVS).
-- A fixed-node UCI search benchmark and representative position suite.
+- A fixed-node UCI search benchmark and representative position suite, with three-trial medians for CI before/after comparisons.
 - CI comparison of the pinned `v1.0.0` source tag and the development candidate on the same runner, with JSON reports archived as workflow artifacts.
 - Expanded perft correctness positions, retained separately from the search benchmark.
 - Compact 8-bit piece storage in the 64-square board, with a compile-time position-size guard.

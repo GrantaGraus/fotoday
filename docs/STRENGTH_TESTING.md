@@ -64,7 +64,7 @@ Use the same position order and budgets for every build. A fixed-node test helps
 
 ### Same-runner baseline comparison
 
-CI builds the exact `v1.0.0` tag and the current candidate with the same compiler and machine, runs the same FEN set with a fixed node budget, and archives both JSON reports plus a comparison report. This measures search throughput and records move/depth changes; it is not an Elo test. The v1.0.0 baseline source is pinned to commit `337262bcc3ce1e021dc87f56d331385a2a13f9dc`.
+CI builds the exact `v1.0.0` tag and the current candidate with the same compiler and machine, runs the same FEN set with a fixed node budget for three independent trials per position, compares median throughput, and archives both JSON reports plus a comparison report. This measures search throughput and records move/depth changes; it is not an Elo test. The v1.0.0 baseline source is pinned to commit `337262bcc3ce1e021dc87f56d331385a2a13f9dc`.
 
 ### Fixed-node benchmark command
 

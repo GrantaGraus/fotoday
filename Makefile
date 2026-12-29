@@ -16,4 +16,4 @@ test: fotoday
 	python3 tests/search_benchmark.py ./fotoday --nodes 5000
 
 benchmark: fotoday
-	python3 tests/search_benchmark.py ./fotoday --nodes $(BENCH_NODES)
+	python3 tests/search_benchmark.py ./fotoday --nodes $(BENCH_NODES) --repeats 3
