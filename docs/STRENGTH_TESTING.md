@@ -45,7 +45,7 @@ Never interpret a match result from a build with a known legality or protocol de
 
 The regression suite runs `tests/hash_consistency.py`, which sends several positions through the UCI interface and invokes Fotoday's diagnostic `hashcheck` command. The diagnostic compares the cached Zobrist key and FIDE repetition key against a full board recomputation for the current position and every legal child move.
 
-The fixtures cover ordinary moves, en-passant capture, legal and pinned en-passant rights, white and black castling, promotion, and capture of a rook on its original square. These checks validate key correctness; they do not measure playing strength.
+The fixtures cover ordinary moves, en-passant capture, legal and pinned en-passant rights, white and black castling, promotion, and capture of a rook on its original square. The same diagnostic also rebuilds the per-color occupancy masks and king-square caches from the mailbox board and compares them with the incrementally maintained values. The search benchmark JSON includes the source revision, executable SHA-256, platform and CPU metadata. CI uploads the report as a workflow artifact. These checks validate state correctness and search behavior; they do not measure playing strength.
 
 ## 3. Fixed-position engine benchmarks
 

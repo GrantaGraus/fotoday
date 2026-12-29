@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
+import platform
 import queue
 import re
 import subprocess
@@ -184,8 +187,25 @@ def main() -> int:
     ]
     total_nodes = sum(int(result.get("nodes") or 0) for result in results)
     total_wall_ms = sum(float(result["wall_time_ms"]) for result in results)
+    try:
+        git_commit = os.environ.get("FOTODAY_SOURCE_SHA") or subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        git_commit = os.environ.get("GITHUB_SHA")
+
+    binary_sha256 = hashlib.sha256(Path(engine).read_bytes()).hexdigest()
     report = {
         "engine": engine,
+        "git_commit": git_commit,
+        "binary_sha256": binary_sha256,
+        "environment": {
+            "platform": platform.platform(),
+            "machine": platform.machine(),
+            "processor": platform.processor(),
+            "logical_cpu_count": os.cpu_count(),
+            "python": platform.python_version(),
+        },
         "node_budget_per_position": args.nodes,
         "positions": results,
         "summary": {

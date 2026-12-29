@@ -24,6 +24,21 @@ jobs:
       - name: Run regression suite
         run: make test
 
+      - name: Capture fixed-node search benchmark
+        env:
+          FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          mkdir -p artifacts
+          python3 tests/search_benchmark.py ./fotoday --nodes 100000 --output artifacts/search-benchmark.json
+
+      - name: Upload search benchmark report
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotoday-search-benchmark-${{ github.run_id }}
+          path: artifacts/search-benchmark.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Build and verify versioned Docker image
         run: |
           VERSION="$(cat VERSION)"

@@ -15,10 +15,11 @@ The development branch currently contains these implemented foundations:
 - Expanded perft correctness positions, retained separately from the search benchmark.
 - Compact 8-bit piece storage in the 64-square board, with a compile-time position-size guard.
 - Incrementally maintained Zobrist keys for ordinary moves, captures, en passant, castling, rook-right changes and promotions.
-- A diagnostic `hashcheck` command that compares incremental position and repetition keys against full recomputation.
+- Per-color occupancy bitboards and cached king squares, incrementally updated for ordinary moves, captures, en passant, castling and promotions; move generation iterates occupied squares rather than scanning the full board.
+- A diagnostic `hashcheck` command that compares incremental position/repetition keys and occupancy/king caches against full recomputation.
 - CI coverage for build, regression, perft, benchmark smoke and hash consistency.
 
-These are implementation milestones, not claims of a playing-strength gain. Bitboard-based attack generation, reversible make/unmake, and controlled engine matches remain outstanding.
+These are implementation milestones, not claims of a playing-strength gain. Per-piece attack bitboards, reversible make/unmake, and controlled engine matches remain outstanding.
 
 ## Non-negotiable project constraints
 
