@@ -45,7 +45,7 @@ Never interpret a match result from a build with a known legality or protocol de
 
 The regression suite runs `tests/hash_consistency.py`, which sends several positions through the UCI interface and invokes Fotoday's diagnostic `hashcheck` command. The diagnostic compares the cached Zobrist key and FIDE repetition key against a full board recomputation for the current position and every legal child move.
 
-The fixtures cover ordinary moves, en-passant capture, legal and pinned en-passant rights, white and black castling, promotion, and capture of a rook on its original square. The same diagnostic also rebuilds the per-color occupancy masks and king-square caches from the mailbox board and compares them with the incrementally maintained values. The search benchmark JSON includes the source revision, executable SHA-256, platform and CPU metadata. CI uploads the report as a workflow artifact. These checks validate state correctness and search behavior; they do not measure playing strength.
+The fixtures cover ordinary moves, en-passant capture, legal and pinned en-passant rights, white and black castling, promotion, and capture of a rook on its original square. The same diagnostic also rebuilds per-color occupancy masks, per-piece masks and king-square caches from the mailbox board and compares them with incrementally maintained values. Attack detection and attacker counts are checked against the original mailbox reference for every square and color. For each legal move in the fixture positions, the diagnostic makes the move in place, compares the resulting full position with the copy-based reference, unmakes it and verifies exact restoration of board, side, castling, en-passant square, counters, hash, occupancy, piece masks and king caches. The search benchmark JSON includes source revision, executable SHA-256, platform and CPU metadata. CI uploads the report as a workflow artifact. These checks validate state correctness and search behavior; they do not measure playing strength.
 
 ## 3. Fixed-position engine benchmarks
 
@@ -64,7 +64,7 @@ Use the same position order and budgets for every build. A fixed-node test helps
 
 ### Same-runner baseline comparison
 
-CI builds the exact `v1.0.0` tag and the current candidate with the same compiler and machine, runs the same FEN set with a fixed node budget for three independent trials per position, compares median throughput, and archives both JSON reports plus a comparison report. This measures search throughput and records move/depth changes; it is not an Elo test. The v1.0.0 baseline source is pinned to commit `337262bcc3ce1e021dc87f56d331385a2a13f9dc`.
+CI builds the exact `v1.0.0` tag, the current candidate, and selected immediate-parent snapshots with the same compiler and machine; runs the same FEN set with a fixed node budget for three independent trials per position; compares median throughput; and archives raw JSON reports plus comparison reports. This helps isolate the engineering effect of individual changes such as compact undo and aspiration windows. It measures search throughput and records move/depth changes; it is not an Elo test. The v1.0.0 baseline source is pinned to commit `337262bcc3ce1e021dc87f56d331385a2a13f9dc`.
 
 ### Fixed-node benchmark command
 
@@ -86,7 +86,18 @@ The benchmark intentionally launches a fresh engine process for each position so
 
 ## 4. Match protocol
 
-Use Cute Chess CLI or an equivalent UCI tournament manager.
+The repository includes an optional, color-balanced UCI screening runner:
+
+```sh
+python -m pip install -r tests/requirements-match.txt
+python tests/uci_match.py --engine-a ./fotoday --engine-b /path/to/reference-engine \
+  --pairs 10 --movetime-ms 250 --hash-mb 128 --threads 1 \
+  --out-dir results/fotoday-screen
+```
+
+It saves complete PGNs, a per-game CSV and JSON metadata with executable hashes, engine names, UCI options, hardware and W-D-L. Each opening is played twice with colors swapped. The runner is for screening and reproducibility; twenty games are not enough for a public rating claim. Its optional `chess` package is a separate test dependency and is not linked into or distributed with the MIT-licensed engine. See [MATCH_TESTING.md](MATCH_TESTING.md) for full commands and licensing notes.
+
+For larger or more sophisticated events, use Cute Chess CLI or an equivalent UCI tournament manager.
 
 - Play both colors against each opponent.
 - Use the same opening set and balanced opening/color allocation for every candidate.
