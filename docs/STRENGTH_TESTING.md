@@ -41,6 +41,12 @@ Also require:
 
 Never interpret a match result from a build with a known legality or protocol defect as a valid strength measurement.
 
+### Incremental position-key correctness
+
+The regression suite runs `tests/hash_consistency.py`, which sends several positions through the UCI interface and invokes Fotoday's diagnostic `hashcheck` command. The diagnostic compares the cached Zobrist key and FIDE repetition key against a full board recomputation for the current position and every legal child move.
+
+The fixtures cover ordinary moves, en-passant capture, legal and pinned en-passant rights, white and black castling, promotion, and capture of a rook on its original square. These checks validate key correctness; they do not measure playing strength.
+
 ## 3. Fixed-position engine benchmarks
 
 Maintain a versioned FEN suite covering opening, middlegame, tactical, quiet, defensive and endgame positions.
