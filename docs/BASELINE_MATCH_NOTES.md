@@ -43,4 +43,4 @@ Treat **approximately 1,480–1,500 Elo as an informal working hypothesis only**
 
 For future comparisons, keep the same opponent binaries, UCI strength settings, hardware, time control, opening set and color allocation. Save every PGN and record all engine options. Use a larger balanced match and a declared rating method to estimate strength and uncertainty.
 
-The next benchmark should compare the exact 1.0.0 release binary with the Fotoday 2.0 candidate under identical conditions. The initial PVS change must not be credited with any Elo gain until that match has been run.
+The next benchmark should compare the exact 1.0.0 release binary with the Fotoday 2.0.0 candidate under identical conditions. The initial PVS change must not be credited with any Elo gain until that match has been run.
