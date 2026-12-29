@@ -88,20 +88,20 @@ struct Position {
     int ep = -1;
     int halfmove = 0;
     int fullmove = 1;
+    std::array<uint64_t, 2> occupancy{}; // White and black occupancy bitboards.
+    std::array<int8_t, 2> kingSquares{{-1, -1}};
     uint64_t hashKey = 0;         // Incrementally maintained raw Zobrist key.
 };
 
-static_assert(sizeof(Position) <= 96, "Position should remain compact");
+static_assert(sizeof(Position) <= 128, "Position should remain compact");
 
-void initializePositionHash(Position& p);
+void initializePositionCaches(Position& p);
 uint64_t recomputePositionHash(const Position& p);
 uint64_t updatePositionHash(const Position& before, const Position& after,
                             const Move& move, int moving, int captured);
 
 int kingSquare(const Position& p, int color) {
-    const int king = makePiece(color, KING);
-    for (int s = 0; s < 64; ++s) if (p.board[s] == king) return s;
-    return -1;
+    return static_cast<int>(p.kingSquares[color == 1 ? 0 : 1]);
 }
 
 bool isSquareAttacked(const Position& p, int target, int byColor) {
@@ -234,6 +234,23 @@ Position makeMove(const Position& p, const Move& m) {
     if (m.flags & FLAG_EP) q.board[m.to - 8 * p.side] = EMPTY;
     q.board[m.to] = static_cast<int8_t>(m.promo ? makePiece(p.side, m.promo) : moving);
 
+    // Maintain the compact occupancy and king-location caches alongside the
+    // reference mailbox board. En passant removes the pawn from a different
+    // square; castling also moves the rook.
+    q.occupancy = p.occupancy;
+    q.kingSquares = p.kingSquares;
+    const int movingColorIndex = p.side == 1 ? 0 : 1;
+    const int capturedColorIndex = 1 - movingColorIndex;
+    const uint64_t fromBit = 1ULL << m.from;
+    const uint64_t toBit = 1ULL << m.to;
+    q.occupancy[movingColorIndex] &= ~fromBit;
+    q.occupancy[movingColorIndex] |= toBit;
+    if (captured != EMPTY) {
+        const int captureSquare = (m.flags & FLAG_EP) ? m.to - 8 * p.side : m.to;
+        q.occupancy[capturedColorIndex] &= ~(1ULL << captureSquare);
+    }
+    if (typeOf(moving) == KING) q.kingSquares[movingColorIndex] = static_cast<int8_t>(m.to);
+
     if (m.flags & FLAG_CASTLE) {
         if (m.to > m.from) { // king side
             const int rookFrom = m.from + 3;
@@ -246,6 +263,10 @@ Position makeMove(const Position& p, const Move& m) {
             q.board[rookTo] = q.board[rookFrom];
             q.board[rookFrom] = EMPTY;
         }
+        const int rookFrom = m.to > m.from ? m.from + 3 : m.from - 4;
+        const int rookTo = m.to > m.from ? m.from + 1 : m.from - 1;
+        q.occupancy[movingColorIndex] &= ~(1ULL << rookFrom);
+        q.occupancy[movingColorIndex] |= (1ULL << rookTo);
     }
 
     if (typeOf(moving) == KING) q.castling &= (p.side == 1 ? ~(WK | WQ) : ~(BK | BQ));
@@ -297,9 +318,11 @@ std::vector<Move> pseudoMoves(const Position& p) {
     static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
     static constexpr int kingDirs[8][2] = {{1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}};
 
-    for (int from = 0; from < 64; ++from) {
+    uint64_t ownPieces = p.occupancy[color == 1 ? 0 : 1];
+    while (ownPieces) {
+        const int from = __builtin_ctzll(ownPieces);
+        ownPieces &= ownPieces - 1;
         const int piece = p.board[from];
-        if (colorOf(piece) != color) continue;
         const int type = typeOf(piece), f = fileOf(from), r = rankOf(from);
 
         if (type == PAWN) {
@@ -561,7 +584,7 @@ bool parseFen(const std::string& fen, Position& p, std::string& error) {
         error = "FEN kings cannot occupy adjacent squares";
         return false;
     }
-    initializePositionHash(p);
+    initializePositionCaches(p);
     return true;
 }
 const std::string START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -657,7 +680,16 @@ uint64_t recomputePositionHash(const Position& p) {
     return h;
 }
 
-void initializePositionHash(Position& p) {
+void initializePositionCaches(Position& p) {
+    p.occupancy = {};
+    p.kingSquares = {{-1, -1}};
+    for (int square = 0; square < 64; ++square) {
+        const int piece = p.board[square];
+        if (piece == EMPTY) continue;
+        const int colorIndex = piece > 0 ? 0 : 1;
+        p.occupancy[colorIndex] |= 1ULL << square;
+        if (typeOf(piece) == KING) p.kingSquares[colorIndex] = static_cast<int8_t>(square);
+    }
     p.hashKey = recomputePositionHash(p);
 }
 
@@ -1750,6 +1782,17 @@ int main() {
             stopFlag.store(false, std::memory_order_relaxed);
             auto hashMatchesReference = [&](const Position& position) {
                 if (hashPosition(position) != recomputePositionHash(position)) return false;
+
+                std::array<uint64_t, 2> referenceOccupancy{};
+                std::array<int8_t, 2> referenceKings{{-1, -1}};
+                for (int square = 0; square < 64; ++square) {
+                    const int piece = position.board[square];
+                    if (piece == EMPTY) continue;
+                    const int colorIndex = piece > 0 ? 0 : 1;
+                    referenceOccupancy[colorIndex] |= 1ULL << square;
+                    if (typeOf(piece) == KING) referenceKings[colorIndex] = static_cast<int8_t>(square);
+                }
+                if (position.occupancy != referenceOccupancy || position.kingSquares != referenceKings) return false;
 
                 uint64_t referenceRepetition = recomputePositionHash(position);
                 if (position.ep >= 0 && !hasLegalEnPassantCapture(position)) {
