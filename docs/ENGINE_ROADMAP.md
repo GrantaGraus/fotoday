@@ -10,7 +10,7 @@ A 3,000+ Elo result is a long-term research and engineering target, not a promis
 
 The development branch currently contains these implemented foundations:
 
-- Root and interior Principal Variation Search (PVS).
+- Root and interior Principal Variation Search (PVS), plus iterative-deepening aspiration windows with widening re-search on fail-low/high.
 - A fixed-node UCI search benchmark and representative position suite, with three-trial medians for CI before/after comparisons.
 - CI comparison of the pinned `v1.0.0` source tag and the development candidate on the same runner, with JSON reports archived as workflow artifacts.
 - Expanded perft correctness positions, retained separately from the search benchmark.
@@ -82,7 +82,7 @@ The exact directory names may change during implementation; the separation of re
 
 Introduce and measure, one at a time:
 
-- Principal Variation Search and aspiration windows.
+- Further modern-search improvements beyond the implemented PVS and aspiration windows: transposition-table tuning, staged move ordering, SEE, killers/countermoves/history refinements, quiescence improvements, carefully tested reductions/pruning and time management.
 - Strong transposition-table probing, replacement and mate-score normalization.
 - Staged move ordering, including SEE-based capture ordering, killers, countermoves and history variants.
 - Better quiescence search, including check evasions and selective capture handling.
