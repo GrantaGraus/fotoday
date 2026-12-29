@@ -56,6 +56,24 @@ For each build, record at fixed node budgets:
 
 Use the same position order and budgets for every build. A fixed-node test helps isolate search changes; a fixed-time test measures practical hardware performance. Keep both.
 
+### Fixed-node benchmark command
+
+After building the engine, run the same position suite with a fixed node budget per position:
+
+```sh
+make benchmark BENCH_NODES=100000
+```
+
+This prints a JSON report with the selected move, completed depth, selective depth, node count, elapsed time, score and principal variation for each benchmark position. The suite includes an opening, a castling-rich middlegame, an endgame, a promotion/tactical position and a complex middlegame.
+
+The regression target runs a smaller 5,000-node-per-position smoke benchmark to verify that the UCI benchmark harness still works:
+
+```sh
+make test
+```
+
+The benchmark intentionally launches a fresh engine process for each position so transposition-table contents do not leak between positions. Compare identical binaries, compilers, CPU conditions and node budgets. This is an engineering/performance diagnostic, **not an Elo estimate**.
+
 ## 4. Match protocol
 
 Use Cute Chess CLI or an equivalent UCI tournament manager.
