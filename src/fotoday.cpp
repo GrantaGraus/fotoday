@@ -1243,12 +1243,28 @@ public:
             int score;
             ++moveCount;
             const bool givesCheck = inCheck(q, q.side);
-            // Conservative late-move reduction: never reduce a checking move.
-            if (depth >= 3 && moveCount > 4 && !check && !givesCheck && p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP)) {
+            const bool reducible = depth >= 3 && moveCount > 4 && !check && !givesCheck &&
+                p.board[m.to] == EMPTY && !m.promo && !(m.flags & FLAG_EP);
+
+            // Principal Variation Search: search the first move with the full
+            // window, then test later moves with a null window. Re-search at
+            // full depth when a move improves alpha; use the full window only
+            // when the null-window result is inside (alpha, beta).
+            if (reducible) {
                 score = -searchChild(q, depth - 2, -alpha - 1, -alpha, ply + 1);
-                if (score > alpha) score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
-            } else {
+                if (score > alpha) {
+                    score = -searchChild(q, depth - 1, -alpha - 1, -alpha, ply + 1);
+                    if (score > alpha && score < beta) {
+                        score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
+                    }
+                }
+            } else if (moveCount == 1) {
                 score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
+            } else {
+                score = -searchChild(q, depth - 1, -alpha - 1, -alpha, ply + 1);
+                if (score > alpha && score < beta) {
+                    score = -searchChild(q, depth - 1, -beta, -alpha, ply + 1);
+                }
             }
             if (score > bestScore) { bestScore = score; bestMove = m; }
             if (score > alpha) alpha = score;
@@ -1342,10 +1358,25 @@ public:
             orderMoves(root, moves, previous, 0);
             int alpha = -INF, beta = INF, bestScore = -INF;
             Move bestMove = previous;
+            int rootMoveCount = 0;
             for (const Move& m : moves) {
                 if (shouldStop()) break;
                 const Position q = makeMove(root, m);
-                const int score = -searchChild(q, depth - 1, -beta, -alpha, 1);
+                ++rootMoveCount;
+
+                // Apply the same PVS scheme at the root: the principal move
+                // receives a full-window search; later moves first receive a
+                // null-window test and are re-searched only when they improve
+                // the current principal variation.
+                int score;
+                if (rootMoveCount == 1) {
+                    score = -searchChild(q, depth - 1, -beta, -alpha, 1);
+                } else {
+                    score = -searchChild(q, depth - 1, -alpha - 1, -alpha, 1);
+                    if (score > alpha && score < beta) {
+                        score = -searchChild(q, depth - 1, -beta, -alpha, 1);
+                    }
+                }
                 if (score > bestScore) { bestScore = score; bestMove = m; }
                 if (score > alpha) alpha = score;
             }
