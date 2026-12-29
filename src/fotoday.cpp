@@ -1739,7 +1739,7 @@ Move findReasonableQueenSacrifice(const Position& root, const std::vector<Move>&
                 allCapturesEvaluated = false;
                 break;
             }
-            const Position afterCapture = makeMove(offered, capture);
+            Position afterCapture = makeMove(offered, capture);
             attackSearch.pushRepetitionKey(repetitionHash(offered));
             const int score = attackSearch.scoreAfterAcceptedSacrifice(afterCapture, depth);
             attackSearch.popRepetitionKey();
