@@ -89,11 +89,13 @@ struct Position {
     int halfmove = 0;
     int fullmove = 1;
     std::array<uint64_t, 2> occupancy{}; // White and black occupancy bitboards.
+    // Piece-type masks use indices PAWN..KING; index zero is unused.
+    std::array<std::array<uint64_t, 7>, 2> pieceBoards{};
     std::array<int8_t, 2> kingSquares{{-1, -1}};
     uint64_t hashKey = 0;         // Incrementally maintained raw Zobrist key.
 };
 
-static_assert(sizeof(Position) <= 128, "Position should remain compact");
+static_assert(sizeof(Position) <= 256, "Position should remain cache-conscious");
 
 void initializePositionCaches(Position& p);
 uint64_t recomputePositionHash(const Position& p);
@@ -104,7 +106,7 @@ int kingSquare(const Position& p, int color) {
     return static_cast<int>(p.kingSquares[color == 1 ? 0 : 1]);
 }
 
-bool isSquareAttacked(const Position& p, int target, int byColor) {
+bool isSquareAttackedReference(const Position& p, int target, int byColor) {
     if (!onBoard(target)) return false;
     const int tf = fileOf(target), tr = rankOf(target);
 
@@ -158,7 +160,7 @@ bool isSquareAttacked(const Position& p, int target, int byColor) {
 
 int pieceValue(int type);
 
-int countAttackers(const Position& p, int target, int byColor, int* leastValue = nullptr) {
+int countAttackersReference(const Position& p, int target, int byColor, int* leastValue = nullptr) {
     if (leastValue) *leastValue = INF;
     if (!onBoard(target)) return 0;
     const int tf = fileOf(target), tr = rankOf(target);
@@ -221,6 +223,130 @@ int countAttackers(const Position& p, int target, int byColor, int* leastValue =
     return count;
 }
 
+// Precomputed source-square masks for leaper attacks. The original mailbox
+// routines above remain available as a deliberately simple differential oracle.
+struct AttackMasks {
+    std::array<std::array<uint64_t, 64>, 2> pawnAttackers{};
+    std::array<uint64_t, 64> knightAttackers{};
+    std::array<uint64_t, 64> kingAttackers{};
+
+    AttackMasks() {
+        static constexpr int knightDf[8] = {1, 2, 2, 1, -1, -2, -2, -1};
+        static constexpr int knightDr[8] = {2, 1, -1, -2, -2, -1, 1, 2};
+        for (int target = 0; target < 64; ++target) {
+            const int tf = fileOf(target), tr = rankOf(target);
+            for (int colorIndex = 0; colorIndex < 2; ++colorIndex) {
+                const int color = colorIndex == 0 ? 1 : -1;
+                const int sourceRank = tr - color;
+                if (sourceRank >= 0 && sourceRank < 8) {
+                    for (int df : {-1, 1}) {
+                        const int sourceFile = tf + df;
+                        if (sourceFile >= 0 && sourceFile < 8)
+                            pawnAttackers[colorIndex][target] |= 1ULL << (sourceRank * 8 + sourceFile);
+                    }
+                }
+            }
+            for (int i = 0; i < 8; ++i) {
+                const int f = tf + knightDf[i], r = tr + knightDr[i];
+                if (f >= 0 && f < 8 && r >= 0 && r < 8)
+                    knightAttackers[target] |= 1ULL << (r * 8 + f);
+            }
+            for (int df = -1; df <= 1; ++df) for (int dr = -1; dr <= 1; ++dr) {
+                if (!df && !dr) continue;
+                const int f = tf + df, r = tr + dr;
+                if (f >= 0 && f < 8 && r >= 0 && r < 8)
+                    kingAttackers[target] |= 1ULL << (r * 8 + f);
+            }
+        }
+    }
+};
+
+const AttackMasks& attackMaskTable() {
+    static const AttackMasks masks;
+    return masks;
+}
+
+bool isSquareAttacked(const Position& p, int target, int byColor) {
+    if (!onBoard(target)) return false;
+    const int colorIndex = byColor == 1 ? 0 : 1;
+    const AttackMasks& masks = attackMaskTable();
+    if (p.pieceBoards[colorIndex][PAWN] & masks.pawnAttackers[colorIndex][target]) return true;
+    if (p.pieceBoards[colorIndex][KNIGHT] & masks.knightAttackers[target]) return true;
+    if (p.pieceBoards[colorIndex][KING] & masks.kingAttackers[target]) return true;
+
+    const uint64_t occupied = p.occupancy[0] | p.occupancy[1];
+    const uint64_t own = p.occupancy[colorIndex];
+    static constexpr int dirs[8][2] = {
+        {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}
+    };
+    for (int d = 0; d < 8; ++d) {
+        const bool diagonal = d >= 4;
+        int f = fileOf(target) + dirs[d][0];
+        int r = rankOf(target) + dirs[d][1];
+        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            const uint64_t bit = 1ULL << (r * 8 + f);
+            if (occupied & bit) {
+                if (own & bit) {
+                    const uint64_t sliders = p.pieceBoards[colorIndex][QUEEN] |
+                        (diagonal ? p.pieceBoards[colorIndex][BISHOP] : p.pieceBoards[colorIndex][ROOK]);
+                    if (sliders & bit) return true;
+                }
+                break;
+            }
+            f += dirs[d][0];
+            r += dirs[d][1];
+        }
+    }
+    return false;
+}
+
+int countAttackers(const Position& p, int target, int byColor, int* leastValue = nullptr) {
+    if (leastValue) *leastValue = INF;
+    if (!onBoard(target)) return 0;
+    const int colorIndex = byColor == 1 ? 0 : 1;
+    const AttackMasks& masks = attackMaskTable();
+
+    const uint64_t pawns = p.pieceBoards[colorIndex][PAWN] & masks.pawnAttackers[colorIndex][target];
+    const uint64_t knights = p.pieceBoards[colorIndex][KNIGHT] & masks.knightAttackers[target];
+    const uint64_t kings = p.pieceBoards[colorIndex][KING] & masks.kingAttackers[target];
+    int count = __builtin_popcountll(pawns) + __builtin_popcountll(knights) + __builtin_popcountll(kings);
+    if (leastValue) {
+        if (pawns) *leastValue = std::min(*leastValue, pieceValue(PAWN));
+        if (knights) *leastValue = std::min(*leastValue, pieceValue(KNIGHT));
+        if (kings) *leastValue = std::min(*leastValue, 20000);
+    }
+
+    const uint64_t occupied = p.occupancy[0] | p.occupancy[1];
+    const uint64_t own = p.occupancy[colorIndex];
+    static constexpr int dirs[8][2] = {
+        {1,0},{-1,0},{0,1},{0,-1},{1,1},{1,-1},{-1,1},{-1,-1}
+    };
+    for (int d = 0; d < 8; ++d) {
+        const bool diagonal = d >= 4;
+        int f = fileOf(target) + dirs[d][0];
+        int r = rankOf(target) + dirs[d][1];
+        while (f >= 0 && f < 8 && r >= 0 && r < 8) {
+            const uint64_t bit = 1ULL << (r * 8 + f);
+            if (occupied & bit) {
+                if (own & bit) {
+                    int type = 0;
+                    if (p.pieceBoards[colorIndex][QUEEN] & bit) type = QUEEN;
+                    else if (diagonal && (p.pieceBoards[colorIndex][BISHOP] & bit)) type = BISHOP;
+                    else if (!diagonal && (p.pieceBoards[colorIndex][ROOK] & bit)) type = ROOK;
+                    if (type != 0) {
+                        ++count;
+                        if (leastValue) *leastValue = std::min(*leastValue, pieceValue(type));
+                    }
+                }
+                break;
+            }
+            f += dirs[d][0];
+            r += dirs[d][1];
+        }
+    }
+    return count;
+}
+
 bool inCheck(const Position& p, int color) {
     const int k = kingSquare(p, color);
     return k < 0 || isSquareAttacked(p, k, -color);
@@ -238,16 +364,23 @@ Position makeMove(const Position& p, const Move& m) {
     // reference mailbox board. En passant removes the pawn from a different
     // square; castling also moves the rook.
     q.occupancy = p.occupancy;
+    q.pieceBoards = p.pieceBoards;
     q.kingSquares = p.kingSquares;
     const int movingColorIndex = p.side == 1 ? 0 : 1;
     const int capturedColorIndex = 1 - movingColorIndex;
     const uint64_t fromBit = 1ULL << m.from;
     const uint64_t toBit = 1ULL << m.to;
+    const int movingType = typeOf(moving);
+    const int placedPiece = m.promo ? makePiece(p.side, m.promo) : moving;
     q.occupancy[movingColorIndex] &= ~fromBit;
     q.occupancy[movingColorIndex] |= toBit;
+    q.pieceBoards[movingColorIndex][movingType] &= ~fromBit;
+    q.pieceBoards[movingColorIndex][typeOf(placedPiece)] |= toBit;
     if (captured != EMPTY) {
         const int captureSquare = (m.flags & FLAG_EP) ? m.to - 8 * p.side : m.to;
-        q.occupancy[capturedColorIndex] &= ~(1ULL << captureSquare);
+        const uint64_t captureBit = 1ULL << captureSquare;
+        q.occupancy[capturedColorIndex] &= ~captureBit;
+        q.pieceBoards[capturedColorIndex][typeOf(captured)] &= ~captureBit;
     }
     if (typeOf(moving) == KING) q.kingSquares[movingColorIndex] = static_cast<int8_t>(m.to);
 
@@ -265,8 +398,12 @@ Position makeMove(const Position& p, const Move& m) {
         }
         const int rookFrom = m.to > m.from ? m.from + 3 : m.from - 4;
         const int rookTo = m.to > m.from ? m.from + 1 : m.from - 1;
-        q.occupancy[movingColorIndex] &= ~(1ULL << rookFrom);
-        q.occupancy[movingColorIndex] |= (1ULL << rookTo);
+        const uint64_t rookFromBit = 1ULL << rookFrom;
+        const uint64_t rookToBit = 1ULL << rookTo;
+        q.occupancy[movingColorIndex] &= ~rookFromBit;
+        q.occupancy[movingColorIndex] |= rookToBit;
+        q.pieceBoards[movingColorIndex][ROOK] &= ~rookFromBit;
+        q.pieceBoards[movingColorIndex][ROOK] |= rookToBit;
     }
 
     if (typeOf(moving) == KING) q.castling &= (p.side == 1 ? ~(WK | WQ) : ~(BK | BQ));
@@ -683,13 +820,17 @@ uint64_t recomputePositionHash(const Position& p) {
 
 void initializePositionCaches(Position& p) {
     p.occupancy = {};
+    p.pieceBoards = {};
     p.kingSquares = {{-1, -1}};
     for (int square = 0; square < 64; ++square) {
         const int piece = p.board[square];
         if (piece == EMPTY) continue;
         const int colorIndex = piece > 0 ? 0 : 1;
-        p.occupancy[colorIndex] |= 1ULL << square;
-        if (typeOf(piece) == KING) p.kingSquares[colorIndex] = static_cast<int8_t>(square);
+        const int type = typeOf(piece);
+        const uint64_t bit = 1ULL << square;
+        p.occupancy[colorIndex] |= bit;
+        p.pieceBoards[colorIndex][type] |= bit;
+        if (type == KING) p.kingSquares[colorIndex] = static_cast<int8_t>(square);
     }
     p.hashKey = recomputePositionHash(p);
 }
@@ -1785,15 +1926,34 @@ int main() {
                 if (hashPosition(position) != recomputePositionHash(position)) return false;
 
                 std::array<uint64_t, 2> referenceOccupancy{};
+                std::array<std::array<uint64_t, 7>, 2> referencePieceBoards{};
                 std::array<int8_t, 2> referenceKings{{-1, -1}};
                 for (int square = 0; square < 64; ++square) {
                     const int piece = position.board[square];
                     if (piece == EMPTY) continue;
                     const int colorIndex = piece > 0 ? 0 : 1;
-                    referenceOccupancy[colorIndex] |= 1ULL << square;
-                    if (typeOf(piece) == KING) referenceKings[colorIndex] = static_cast<int8_t>(square);
+                    const int type = typeOf(piece);
+                    const uint64_t bit = 1ULL << square;
+                    referenceOccupancy[colorIndex] |= bit;
+                    referencePieceBoards[colorIndex][type] |= bit;
+                    if (type == KING) referenceKings[colorIndex] = static_cast<int8_t>(square);
                 }
-                if (position.occupancy != referenceOccupancy || position.kingSquares != referenceKings) return false;
+                if (position.occupancy != referenceOccupancy ||
+                    position.pieceBoards != referencePieceBoards ||
+                    position.kingSquares != referenceKings) return false;
+
+                // Differentially verify attack detection and attacker counts
+                // against the original mailbox implementation.
+                for (int target = 0; target < 64; ++target) {
+                    for (int color : {1, -1}) {
+                        if (isSquareAttacked(position, target, color) !=
+                            isSquareAttackedReference(position, target, color)) return false;
+                        int fastLeast = INF, referenceLeast = INF;
+                        const int fastCount = countAttackers(position, target, color, &fastLeast);
+                        const int referenceCount = countAttackersReference(position, target, color, &referenceLeast);
+                        if (fastCount != referenceCount || fastLeast != referenceLeast) return false;
+                    }
+                }
 
                 uint64_t referenceRepetition = recomputePositionHash(position);
                 if (position.ep >= 0 && !hasLegalEnPassantCapture(position)) {
