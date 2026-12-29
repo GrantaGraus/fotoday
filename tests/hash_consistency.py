@@ -42,7 +42,8 @@ def main() -> int:
         # Double pawn move, then a legal en-passant capture.
         ("position startpos moves e2e4 a7a6 e4e5 d7d5 e5d6", "en-passant capture"),
         # White king-side castling relocates the rook and clears both white rights.
-        ("position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1g1", "castling"),
+        ("position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1g1", "white king-side castling"),
+        ("position fen r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1 moves e8c8", "black queen-side castling"),
         # Quiet promotion changes the piece-square key from pawn to queen.
         ("position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8q", "promotion"),
         # Capturing a rook on its home square clears the captured side's right.
@@ -60,6 +61,8 @@ def main() -> int:
             send(position_command)
             send("hashcheck")
             output = read_until("info string hashcheck")
+            if any("position error:" in line for line in output):
+                raise RuntimeError(f"Position setup failed for {label}: {output}")
             diagnostic = output[-1]
             if "hashcheck ok positions" not in diagnostic:
                 raise RuntimeError(f"Hash consistency failed for {label}: {output}")
