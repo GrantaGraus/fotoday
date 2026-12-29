@@ -1,4 +1,4 @@
-# Fotoday 2.0 — Engineering Roadmap
+# Fotoday 2.0.0 — Engineering Roadmap
 
 ## Mission
 
