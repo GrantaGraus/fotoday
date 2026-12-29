@@ -24,18 +24,35 @@ jobs:
       - name: Run regression suite
         run: make test
 
-      - name: Capture fixed-node search benchmark
+      - name: Build pinned Fotoday 1.0.0 reference
+        run: |
+          git fetch origin refs/tags/v1.0.0:refs/tags/v1.0.0
+          git worktree add --detach /tmp/fotoday-v1.0.0 refs/tags/v1.0.0
+          make -C /tmp/fotoday-v1.0.0 clean
+          make -C /tmp/fotoday-v1.0.0 -j2
+
+      - name: Capture Fotoday 1.0.0 reference benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 337262bcc3ce1e021dc87f56d331385a2a13f9dc
+        run: |
+          mkdir -p artifacts
+          python3 tests/search_benchmark.py /tmp/fotoday-v1.0.0/fotoday --nodes 100000 --output artifacts/v1.0.0-search-benchmark.json
+
+      - name: Capture Fotoday 2.0.0 candidate benchmark
         env:
           FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          mkdir -p artifacts
-          python3 tests/search_benchmark.py ./fotoday --nodes 100000 --output artifacts/search-benchmark.json
+          python3 tests/search_benchmark.py ./fotoday --nodes 100000 --output artifacts/2.0.0-search-benchmark.json
 
-      - name: Upload search benchmark report
+      - name: Compare fixed-node benchmark results
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/v1.0.0-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/search-comparison.json
+
+      - name: Upload search benchmark reports
         uses: actions/upload-artifact@v4
         with:
-          name: fotoday-search-benchmark-${{ github.run_id }}
-          path: artifacts/search-benchmark.json
+          name: fotoday-search-comparison-${{ github.run_id }}
+          path: artifacts/*.json
           if-no-files-found: error
           retention-days: 30
 
