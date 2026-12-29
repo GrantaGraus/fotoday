@@ -1,0 +1,3 @@
+# Optional match-runner dependency only; not linked into or shipped with the C++ engine.
+# This external chess-rules/UCI orchestration package is licensed GPL-3.0-or-later.
+chess==2.1.0

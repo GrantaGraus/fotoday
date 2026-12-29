@@ -7,7 +7,7 @@ COPY src/fotoday.cpp ./fotoday.cpp
 RUN g++ -std=c++17 -O3 -DNDEBUG -pthread -Wall -Wextra -Wpedantic fotoday.cpp -o /fotoday
 
 FROM debian:bookworm-slim
-ARG FOTODAY_VERSION=1.0.0
+ARG FOTODAY_VERSION=2.0.0-dev
 LABEL org.opencontainers.image.title="Fotoday" \
       org.opencontainers.image.description="The Royal Gambiteer — C++17 UCI chess engine" \
       org.opencontainers.image.version="${FOTODAY_VERSION}" \

@@ -24,6 +24,102 @@ jobs:
       - name: Run regression suite
         run: make test
 
+      - name: Smoke-test the optional UCI match runner
+        run: |
+          python3 -m venv /tmp/fotoday-match-venv
+          /tmp/fotoday-match-venv/bin/pip install --disable-pip-version-check -r tests/requirements-match.txt
+          /tmp/fotoday-match-venv/bin/python tests/uci_match.py --engine-a ./fotoday --engine-b ./fotoday --label-a smoke-a --label-b smoke-b --pairs 1 --movetime-ms 10 --hash-mb 16 --threads 1 --max-plies 16 --out-dir /tmp/fotoday-match-smoke
+
+      - name: Test match-runner UCI option parsing
+        run: |
+          /tmp/fotoday-match-venv/bin/python tests/test_uci_match_options.py
+
+      - name: Build pinned Fotoday 1.0.0 reference
+        run: |
+          git fetch origin refs/tags/v1.0.0:refs/tags/v1.0.0
+          git worktree add --detach /tmp/fotoday-v1.0.0 refs/tags/v1.0.0
+          make -C /tmp/fotoday-v1.0.0 clean
+          make -C /tmp/fotoday-v1.0.0 -j2
+
+      - name: Capture Fotoday 1.0.0 reference benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 337262bcc3ce1e021dc87f56d331385a2a13f9dc
+        run: |
+          mkdir -p artifacts
+          python3 tests/search_benchmark.py /tmp/fotoday-v1.0.0/fotoday --nodes 100000 --repeats 3 --output artifacts/v1.0.0-search-benchmark.json
+
+      - name: Build pre-compact-undo candidate for direct comparison
+        env:
+          PRE_COMPACT_UNDO_SHA: 0eae504dba970d9463a5f0a20dd1f73c5bd1e883
+        run: |
+          git fetch --no-tags origin "$PRE_COMPACT_UNDO_SHA"
+          git worktree add --detach /tmp/fotoday-pre-compact-undo "$PRE_COMPACT_UNDO_SHA"
+          make -C /tmp/fotoday-pre-compact-undo clean
+          make -C /tmp/fotoday-pre-compact-undo -j2
+
+      - name: Capture pre-compact-undo benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 0eae504dba970d9463a5f0a20dd1f73c5bd1e883
+        run: |
+          python3 tests/search_benchmark.py /tmp/fotoday-pre-compact-undo/fotoday --nodes 100000 --repeats 3 --output artifacts/pre-compact-undo-search-benchmark.json
+
+      - name: Build pre-aspiration candidate for direct comparison
+        env:
+          PRE_ASPIRATION_SHA: 9823156faab28e7e8529d91ef4b7313e49d7ddaa
+        run: |
+          git fetch --no-tags origin "$PRE_ASPIRATION_SHA"
+          git worktree add --detach /tmp/fotoday-pre-aspiration "$PRE_ASPIRATION_SHA"
+          make -C /tmp/fotoday-pre-aspiration clean
+          make -C /tmp/fotoday-pre-aspiration -j2
+
+      - name: Capture pre-aspiration benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 9823156faab28e7e8529d91ef4b7313e49d7ddaa
+        run: |
+          python3 tests/search_benchmark.py /tmp/fotoday-pre-aspiration/fotoday --nodes 100000 --repeats 3 --output artifacts/pre-aspiration-search-benchmark.json
+
+      - name: Capture Fotoday 2.0.0 candidate benchmark
+        env:
+          FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tests/search_benchmark.py ./fotoday --nodes 100000 --repeats 3 --output artifacts/2.0.0-search-benchmark.json
+
+      - name: Compare fixed-node benchmark results
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/v1.0.0-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/search-comparison.json
+
+      - name: Compare compact undo against pre-compact-undo search
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/pre-compact-undo-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/compact-undo-comparison.json
+
+      - name: Compare aspiration windows against full-window parent
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/pre-aspiration-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/aspiration-comparison.json
+
+      - name: Capture pre-aspiration high-node benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 9823156faab28e7e8529d91ef4b7313e49d7ddaa
+        run: |
+          python3 tests/search_benchmark.py /tmp/fotoday-pre-aspiration/fotoday --nodes 500000 --repeats 3 --output artifacts/pre-aspiration-search-benchmark-500k.json
+
+      - name: Capture candidate high-node benchmark
+        env:
+          FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tests/search_benchmark.py ./fotoday --nodes 500000 --repeats 3 --output artifacts/2.0.0-search-benchmark-500k.json
+
+      - name: Compare aspiration windows at higher node budget
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/pre-aspiration-search-benchmark-500k.json artifacts/2.0.0-search-benchmark-500k.json --output artifacts/aspiration-comparison-500k.json
+
+      - name: Upload search benchmark reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: fotoday-search-comparison-${{ github.run_id }}
+          path: artifacts/*.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Build and verify versioned Docker image
         run: |
           VERSION="$(cat VERSION)"

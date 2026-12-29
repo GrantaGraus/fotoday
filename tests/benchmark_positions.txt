@@ -1,0 +1,5 @@
+# FENs are encoded at fullmove 21 to place the engine outside Gambit Hunt.
+# This suite focuses on the shared search core and avoids high-branching perft stress positions.
+rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 21|Initial position
+8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 21|Rook pawn endgame
+8/8/4k3/8/8/4K3/4P3/8 w - - 0 21|King and pawn endgame
