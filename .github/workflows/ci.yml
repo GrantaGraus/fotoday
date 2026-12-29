@@ -30,6 +30,10 @@ jobs:
           /tmp/fotoday-match-venv/bin/pip install --disable-pip-version-check -r tests/requirements-match.txt
           /tmp/fotoday-match-venv/bin/python tests/uci_match.py --engine-a ./fotoday --engine-b ./fotoday --label-a smoke-a --label-b smoke-b --pairs 1 --movetime-ms 10 --hash-mb 16 --threads 1 --max-plies 16 --out-dir /tmp/fotoday-match-smoke
 
+      - name: Test match-runner UCI option parsing
+        run: |
+          /tmp/fotoday-match-venv/bin/python tests/test_uci_match_options.py
+
       - name: Build pinned Fotoday 1.0.0 reference
         run: |
           git fetch origin refs/tags/v1.0.0:refs/tags/v1.0.0
