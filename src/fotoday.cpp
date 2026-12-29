@@ -86,7 +86,13 @@ struct Position {
     int ep = -1;
     int halfmove = 0;
     int fullmove = 1;
+    uint64_t hashKey = 0;         // Incrementally maintained raw Zobrist key.
 };
+
+void initializePositionHash(Position& p);
+uint64_t recomputePositionHash(const Position& p);
+uint64_t updatePositionHash(const Position& before, const Position& after,
+                            const Move& move, int moving, int captured);
 
 int kingSquare(const Position& p, int color) {
     const int king = makePiece(color, KING);
@@ -258,6 +264,7 @@ Position makeMove(const Position& p, const Move& m) {
     else ++q.halfmove;
     if (p.side == -1) ++q.fullmove;
     q.side = -p.side;
+    q.hashKey = updatePositionHash(p, q, m, moving, captured);
     return q;
 }
 
@@ -550,6 +557,7 @@ bool parseFen(const std::string& fen, Position& p, std::string& error) {
         error = "FEN kings cannot occupy adjacent squares";
         return false;
     }
+    initializePositionHash(p);
     return true;
 }
 const std::string START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
@@ -623,19 +631,72 @@ struct Zobrist {
     }
 };
 
-uint64_t hashPosition(const Position& p) {
-    static const Zobrist z;
+const Zobrist& zobristTable() {
+    static const Zobrist table;
+    return table;
+}
+
+int zobristPieceIndex(int piece) {
+    return piece > 0 ? piece : 6 + (-piece);
+}
+
+uint64_t recomputePositionHash(const Position& p) {
+    const Zobrist& z = zobristTable();
     uint64_t h = 0;
-    for (int s = 0; s < 64; ++s) {
-        const int pc = p.board[s];
-        if (!pc) continue;
-        const int idx = pc > 0 ? pc : 6 + (-pc);
-        h ^= z.piece[idx][s];
+    for (int square = 0; square < 64; ++square) {
+        const int piece = p.board[square];
+        if (piece != EMPTY) h ^= z.piece[zobristPieceIndex(piece)][square];
     }
     if (p.side == -1) h ^= z.side;
     h ^= z.castle[p.castling & 15];
     if (p.ep >= 0) h ^= z.ep[fileOf(p.ep)];
     return h;
+}
+
+void initializePositionHash(Position& p) {
+    p.hashKey = recomputePositionHash(p);
+}
+
+uint64_t updatePositionHash(const Position& before, const Position& after,
+                            const Move& move, int moving, int captured) {
+    const Zobrist& z = zobristTable();
+    uint64_t h = before.hashKey;
+
+    // Remove the moving piece from its source square.
+    h ^= z.piece[zobristPieceIndex(moving)][move.from];
+
+    // Remove a captured piece from its actual square (en passant is not on move.to).
+    if (captured != EMPTY) {
+        const int captureSquare = (move.flags & FLAG_EP)
+            ? move.to - 8 * before.side
+            : move.to;
+        h ^= z.piece[zobristPieceIndex(captured)][captureSquare];
+    }
+
+    // Add the moved or promoted piece on the destination square.
+    const int placed = move.promo ? makePiece(before.side, move.promo) : moving;
+    h ^= z.piece[zobristPieceIndex(placed)][move.to];
+
+    // Castling also relocates one rook.
+    if (move.flags & FLAG_CASTLE) {
+        const int rookFrom = move.to > move.from ? move.from + 3 : move.from - 4;
+        const int rookTo = move.to > move.from ? move.from + 1 : move.from - 1;
+        const int rook = before.board[rookFrom];
+        h ^= z.piece[zobristPieceIndex(rook)][rookFrom];
+        h ^= z.piece[zobristPieceIndex(rook)][rookTo];
+    }
+
+    // Side, castling rights and en-passant file are all part of the position key.
+    h ^= z.side;
+    h ^= z.castle[before.castling & 15];
+    h ^= z.castle[after.castling & 15];
+    if (before.ep >= 0) h ^= z.ep[fileOf(before.ep)];
+    if (after.ep >= 0) h ^= z.ep[fileOf(after.ep)];
+    return h;
+}
+
+uint64_t hashPosition(const Position& p) {
+    return p.hashKey;
 }
 
 // FIDE position identity includes an en-passant right only when an en-passant
@@ -656,9 +717,9 @@ bool hasLegalEnPassantCapture(const Position& p) {
 
 uint64_t repetitionHash(const Position& p) {
     if (p.ep < 0 || hasLegalEnPassantCapture(p)) return hashPosition(p);
-    Position normalized = p;
-    normalized.ep = -1;
-    return hashPosition(normalized);
+    // hashPosition includes the raw FEN en-passant file. FIDE repetition identity
+    // ignores it when no legal en-passant capture exists, so remove that key.
+    return hashPosition(p) ^ zobristTable().ep[fileOf(p.ep)];
 }
 
 enum class Mode { HUNT, ATTACK, FORTRESS };
