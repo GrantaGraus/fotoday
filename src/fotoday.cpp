@@ -1665,7 +1665,7 @@ public:
             // Aspiration windows reuse the previous completed iteration's score.
             // A fail-low/high widens only the failed side and repeats the root
             // iteration; incomplete iterations never replace the last result.
-            int aspirationWindow = 32;
+            int aspirationWindow = 128;
             const bool useAspiration = depth >= 4 && std::abs(result.score) < MATE - 1000;
             int alpha = useAspiration ? std::max(-INF, result.score - aspirationWindow) : -INF;
             int beta = useAspiration ? std::min(INF, result.score + aspirationWindow) : INF;
