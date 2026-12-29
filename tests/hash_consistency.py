@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify incremental Zobrist keys against full recomputation."""
+"""Verify incremental hashes, occupancy and per-piece attack bitboards."""
 from __future__ import annotations
 
 import subprocess
@@ -66,7 +66,7 @@ def main() -> int:
             diagnostic = output[-1]
             if "hashcheck ok positions" not in diagnostic:
                 raise RuntimeError(f"Hash consistency failed for {label}: {output}")
-        print("Incremental Zobrist and repetition-hash consistency (normal, capture, EP, castle, promotion, rook-rights): PASS")
+        print("Incremental hashes, occupancy/per-piece bitboards and attack differential checks (normal, capture, EP, castle, promotion, rook-rights): PASS")
         return 0
     finally:
         try:
