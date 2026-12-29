@@ -13,7 +13,7 @@ clean:
 
 test: fotoday
 	bash tests/smoke.sh
-	python3 tests/search_benchmark.py ./fotoday --nodes 5000
+	python3 tests/search_benchmark.py ./fotoday --nodes 50000
 
 benchmark: fotoday
 	python3 tests/search_benchmark.py ./fotoday --nodes $(BENCH_NODES)
