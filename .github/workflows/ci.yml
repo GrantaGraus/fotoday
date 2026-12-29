@@ -38,6 +38,21 @@ jobs:
           mkdir -p artifacts
           python3 tests/search_benchmark.py /tmp/fotoday-v1.0.0/fotoday --nodes 100000 --repeats 3 --output artifacts/v1.0.0-search-benchmark.json
 
+      - name: Build pre-compact-undo candidate for direct comparison
+        env:
+          PRE_COMPACT_UNDO_SHA: 0eae504dba970d9463a5f0a20dd1f73c5bd1e883
+        run: |
+          git fetch --no-tags origin "$PRE_COMPACT_UNDO_SHA"
+          git worktree add --detach /tmp/fotoday-pre-compact-undo "$PRE_COMPACT_UNDO_SHA"
+          make -C /tmp/fotoday-pre-compact-undo clean
+          make -C /tmp/fotoday-pre-compact-undo -j2
+
+      - name: Capture pre-compact-undo benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 0eae504dba970d9463a5f0a20dd1f73c5bd1e883
+        run: |
+          python3 tests/search_benchmark.py /tmp/fotoday-pre-compact-undo/fotoday --nodes 100000 --repeats 3 --output artifacts/pre-compact-undo-search-benchmark.json
+
       - name: Capture Fotoday 2.0.0 candidate benchmark
         env:
           FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -47,6 +62,10 @@ jobs:
       - name: Compare fixed-node benchmark results
         run: |
           python3 tests/compare_benchmarks.py artifacts/v1.0.0-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/search-comparison.json
+
+      - name: Compare compact undo against pre-compact-undo search
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/pre-compact-undo-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/compact-undo-comparison.json
 
       - name: Upload search benchmark reports
         uses: actions/upload-artifact@v4
