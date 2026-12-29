@@ -13,6 +13,7 @@ The development branch currently contains these implemented foundations:
 - Root and interior Principal Variation Search (PVS).
 - A fixed-node UCI search benchmark and representative position suite.
 - Expanded perft correctness positions, retained separately from the search benchmark.
+- Compact 8-bit piece storage in the 64-square board, with a compile-time position-size guard.
 - Incrementally maintained Zobrist keys for ordinary moves, captures, en passant, castling, rook-right changes and promotions.
 - A diagnostic `hashcheck` command that compares incremental position and repetition keys against full recomputation.
 - CI coverage for build, regression, perft, benchmark smoke and hash consistency.
