@@ -6,6 +6,19 @@ Develop Fotoday into a competitive, independently implemented UCI chess engine w
 
 A 3,000+ Elo result is a long-term research and engineering target, not a promised outcome. Any strength statement must name the rating pool, time control, hardware, engine build, opponent set, and statistical uncertainty.
 
+## Current development status (2026-12-29)
+
+The development branch currently contains these implemented foundations:
+
+- Root and interior Principal Variation Search (PVS).
+- A fixed-node UCI search benchmark and representative position suite.
+- Expanded perft correctness positions, retained separately from the search benchmark.
+- Incrementally maintained Zobrist keys for ordinary moves, captures, en passant, castling, rook-right changes and promotions.
+- A diagnostic `hashcheck` command that compares incremental position and repetition keys against full recomputation.
+- CI coverage for build, regression, perft, benchmark smoke and hash consistency.
+
+These are implementation milestones, not claims of a playing-strength gain. Bitboard-based attack generation, reversible make/unmake, and controlled engine matches remain outstanding.
+
 ## Non-negotiable project constraints
 
 1. Keep Fotoday's own implementation and preserve the MIT license. Do not copy GPL-licensed engine code into the project.
