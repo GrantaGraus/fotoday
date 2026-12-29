@@ -1741,6 +1741,37 @@ int main() {
         } else if (command == "quit") {
             stopAndJoin();
             quit = true;
+        } else if (command == "hashcheck") {
+            stopAndJoin();
+            stopFlag.store(false, std::memory_order_relaxed);
+            auto hashMatchesReference = [&](const Position& position) {
+                if (hashPosition(position) != recomputePositionHash(position)) return false;
+
+                uint64_t referenceRepetition = recomputePositionHash(position);
+                if (position.ep >= 0 && !hasLegalEnPassantCapture(position)) {
+                    Position normalized = position;
+                    normalized.ep = -1;
+                    referenceRepetition = recomputePositionHash(normalized);
+                }
+                return repetitionHash(position) == referenceRepetition;
+            };
+
+            bool valid = hashMatchesReference(game.current);
+            uint64_t checked = 1;
+            const auto moves = legalMoves(game.current);
+            for (const Move& move : moves) {
+                const Position child = makeMove(game.current, move);
+                ++checked;
+                if (!hashMatchesReference(child)) {
+                    valid = false;
+                    break;
+                }
+            }
+            if (valid) {
+                std::cout << "info string hashcheck ok positions " << checked << std::endl;
+            } else {
+                std::cout << "info string hashcheck FAILED after " << checked << " positions" << std::endl;
+            }
         } else if (command == "perft") {
             stopAndJoin();
             stopFlag.store(false, std::memory_order_relaxed);
