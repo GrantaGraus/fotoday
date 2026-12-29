@@ -1661,33 +1661,58 @@ public:
             repetitionContextSensitive = repeatedPositionKeys > 0;
             auto moves = legalMoves(searchPosition);
             orderMoves(searchPosition, moves, previous, 0);
-            int alpha = -INF, beta = INF, bestScore = -INF;
-            Move bestMove = previous;
-            int rootMoveCount = 0;
-            for (const Move& m : moves) {
-                if (shouldStop()) break;
-                UndoState undo;
-                makeMoveInPlace(searchPosition, m, undo);
-                ++rootMoveCount;
 
-                // Apply the same PVS scheme at the root: the principal move
-                // receives a full-window search; later moves first receive a
-                // null-window test and are re-searched only when they improve
-                // the current principal variation.
-                int score;
-                if (rootMoveCount == 1) {
-                    score = -searchChild(searchPosition, depth - 1, -beta, -alpha, 1);
-                } else {
-                    score = -searchChild(searchPosition, depth - 1, -alpha - 1, -alpha, 1);
-                    if (score > alpha && score < beta) {
+            // Aspiration windows reuse the previous completed iteration's score.
+            // A fail-low/high widens only the failed side and repeats the root
+            // iteration; incomplete iterations never replace the last result.
+            int aspirationWindow = 32;
+            const bool useAspiration = depth >= 4 && std::abs(result.score) < MATE - 1000;
+            int alpha = useAspiration ? std::max(-INF, result.score - aspirationWindow) : -INF;
+            int beta = useAspiration ? std::min(INF, result.score + aspirationWindow) : INF;
+            int bestScore = -INF;
+            Move bestMove = previous;
+            bool iterationComplete = false;
+
+            while (!iterationComplete) {
+                const int windowAlpha = alpha;
+                const int windowBeta = beta;
+                bestScore = -INF;
+                bestMove = previous;
+                int rootMoveCount = 0;
+
+                for (const Move& m : moves) {
+                    if (shouldStop()) break;
+                    UndoState undo;
+                    makeMoveInPlace(searchPosition, m, undo);
+                    ++rootMoveCount;
+
+                    // Apply root PVS inside the current aspiration window.
+                    int score;
+                    if (rootMoveCount == 1) {
                         score = -searchChild(searchPosition, depth - 1, -beta, -alpha, 1);
+                    } else {
+                        score = -searchChild(searchPosition, depth - 1, -alpha - 1, -alpha, 1);
+                        if (score > alpha && score < beta) {
+                            score = -searchChild(searchPosition, depth - 1, -beta, -alpha, 1);
+                        }
                     }
+                    unmakeMoveInPlace(searchPosition, m, undo);
+                    if (score > bestScore) { bestScore = score; bestMove = m; }
+                    if (score > alpha) alpha = score;
                 }
-                unmakeMoveInPlace(searchPosition, m, undo);
-                if (score > bestScore) { bestScore = score; bestMove = m; }
-                if (score > alpha) alpha = score;
+
+                if (stop.load(std::memory_order_relaxed) || budgetExhausted) break;
+                if (bestScore <= windowAlpha && alpha > -INF) {
+                    aspirationWindow = std::min(INF, aspirationWindow * 2);
+                    alpha = std::max(-INF, windowAlpha - aspirationWindow);
+                } else if (bestScore >= windowBeta && beta < INF) {
+                    aspirationWindow = std::min(INF, aspirationWindow * 2);
+                    beta = std::min(INF, windowBeta + aspirationWindow);
+                } else {
+                    iterationComplete = true;
+                }
             }
-            if (stop.load(std::memory_order_relaxed) || budgetExhausted) break;
+            if (!iterationComplete || stop.load(std::memory_order_relaxed) || budgetExhausted) break;
             previous = bestMove;
             result.best = bestMove;
             result.score = bestScore;
