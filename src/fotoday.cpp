@@ -32,7 +32,7 @@ constexpr int MATE = 30000;
 constexpr int MAX_PLY = 96;
 constexpr int TT_BITS = 20;
 constexpr int TT_SIZE = 1 << TT_BITS;
-constexpr const char* ENGINE_VERSION = "1.0.0";
+constexpr const char* ENGINE_VERSION = "2.0.0-dev";
 
 constexpr int WK = 1, WQ = 2, BK = 4, BQ = 8;
 constexpr int FLAG_EP = 1;
