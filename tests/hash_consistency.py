@@ -12,51 +12,66 @@ def main() -> int:
         raise SystemExit(f"Usage: {Path(sys.argv[0]).name} ENGINE")
 
     engine = str(Path(sys.argv[1]).resolve())
-    commands = [
-        "uci",
-        "position startpos",
-        "hashcheck",
-        # Double pawn move, then a legal en-passant capture.
-        "position startpos moves e2e4 a7a6 e4e5 d7d5 e5d6",
-        "hashcheck",
-        # White king-side castling relocates the rook and clears both white rights.
-        "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1g1",
-        "hashcheck",
-        # Quiet promotion changes the piece-square key from pawn to queen.
-        "position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8q",
-        "hashcheck",
-        # Capturing a rook on its home square clears the captured side's right.
-        "position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves a1a8",
-        "hashcheck",
-        # A pinned pawn cannot legally capture en passant; repetition hash must omit that right.
-        "position fen k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
-        "hashcheck",
-        # A genuinely legal en-passant right must remain in repetition identity.
-        "position fen k7/8/8/3pP3/8/8/8/4K3 w - d6 0 1",
-        "hashcheck",
-        "quit",
-    ]
-
-    completed = subprocess.run(
+    process = subprocess.Popen(
         [engine],
-        input="\n".join(commands) + "\n",
-        text=True,
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        timeout=30,
-        check=False,
+        text=True,
+        bufsize=1,
     )
-    if completed.returncode != 0:
-        print(completed.stdout, file=sys.stderr)
-        raise SystemExit(f"Engine exited with status {completed.returncode}")
+    assert process.stdin is not None
+    assert process.stdout is not None
 
-    checks = [line for line in completed.stdout.splitlines() if "hashcheck" in line]
-    if len(checks) != 7 or any("hashcheck ok positions" not in line for line in checks):
-        print(completed.stdout, file=sys.stderr)
-        raise SystemExit("Incremental hash consistency test failed")
+    def send(command: str) -> None:
+        process.stdin.write(command + "\\n")
+        process.stdin.flush()
 
-    print("Incremental Zobrist and repetition-hash consistency (normal, capture, EP, castle, promotion, rook-rights): PASS")
-    return 0
+    def read_until(prefix: str) -> list[str]:
+        seen: list[str] = []
+        while True:
+            line = process.stdout.readline()
+            if not line:
+                raise RuntimeError("Engine exited unexpectedly: " + "".join(seen))
+            seen.append(line.rstrip("\\r\\n"))
+            if seen[-1].startswith(prefix):
+                return seen
+
+    positions = [
+        ("position startpos", "initial position"),
+        # Double pawn move, then a legal en-passant capture.
+        ("position startpos moves e2e4 a7a6 e4e5 d7d5 e5d6", "en-passant capture"),
+        # White king-side castling relocates the rook and clears both white rights.
+        ("position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves e1g1", "castling"),
+        # Quiet promotion changes the piece-square key from pawn to queen.
+        ("position fen 4k3/P7/8/8/8/8/8/4K3 w - - 0 1 moves a7a8q", "promotion"),
+        # Capturing a rook on its home square clears the captured side's right.
+        ("position fen r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1 moves a1a8", "rook-right capture"),
+        # A pinned pawn cannot legally capture en passant; repetition hash omits that right.
+        ("position fen k3r3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "pinned en-passant right"),
+        # A genuinely legal en-passant right remains in repetition identity.
+        ("position fen k7/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "legal en-passant right"),
+    ]
+
+    try:
+        send("uci")
+        read_until("uciok")
+        for position_command, label in positions:
+            send(position_command)
+            send("hashcheck")
+            output = read_until("info string hashcheck")
+            diagnostic = output[-1]
+            if "hashcheck ok positions" not in diagnostic:
+                raise RuntimeError(f"Hash consistency failed for {label}: {output}")
+        print("Incremental Zobrist and repetition-hash consistency (normal, capture, EP, castle, promotion, rook-rights): PASS")
+        return 0
+    finally:
+        try:
+            send("quit")
+            process.wait(timeout=3)
+        except Exception:
+            process.kill()
+            process.wait()
 
 
 if __name__ == "__main__":
