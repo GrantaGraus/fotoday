@@ -165,7 +165,9 @@ def main() -> int:
                         help="Path to the Fotoday UCI executable")
     parser.add_argument("--nodes", type=int, default=100_000,
                         help="Fixed node budget per position (default: 100000)")
-    parser.add_argument("--repeats", type=int, default=1,\n                        help="Independent trials per position (default: 1)")\n    parser.add_argument("--timeout", type=float, default=60.0,
+    parser.add_argument("--repeats", type=int, default=1,
+                        help="Independent trials per position (default: 1)")
+    parser.add_argument("--timeout", type=float, default=60.0,
                         help="Maximum seconds allowed for each position")
     parser.add_argument("--positions", type=Path,
                         default=Path(__file__).with_name("benchmark_positions.txt"))
@@ -177,6 +179,8 @@ def main() -> int:
         parser.error("--nodes must be positive")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
 
     engine = str(Path(args.engine).resolve())
     if not Path(engine).is_file():
@@ -231,6 +235,7 @@ def main() -> int:
             "python": platform.python_version(),
         },
         "node_budget_per_position": args.nodes,
+        "repeats_per_position": args.repeats,
         "positions": results,
         "summary": {
             "position_count": len(results),

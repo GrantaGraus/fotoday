@@ -20,6 +20,8 @@ def nps(result: dict[str, Any]) -> float:
     # instead carry their own node count and wall-clock duration.
     if "aggregate_nps" in result:
         return float(result.get("aggregate_nps") or 0)
+    if "median_nps" in result:
+        return float(result.get("median_nps") or 0)
     nodes = float(result.get("nodes") or 0)
     elapsed = float(result.get("wall_time_ms") or 0)
     return nodes * 1000.0 / elapsed if elapsed > 0 else 0.0
