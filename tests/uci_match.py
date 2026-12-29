@@ -40,9 +40,28 @@ OPENINGS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def executable_command(value: str) -> tuple[list[str], Path | None]:
+    raw = value.strip()
+    if not raw:
+        raise ValueError("Engine command cannot be empty")
+
+    # Most callers supply a single executable path. Check it before tokenizing
+    # so Windows paths containing spaces survive shell/argument parsing.
+    direct_path = Path(raw.strip("\\\"'")).expanduser()
+    if direct_path.is_file():
+        resolved = direct_path.resolve()
+        return [str(resolved)], resolved
+
     command = shlex.split(value, posix=(os.name != "nt"))
+    if os.name == "nt":
+        # shlex in non-POSIX mode preserves quote characters; remove only
+        # balanced outer quotes from arguments such as a path with spaces.
+        command = [
+            arg[1:-1] if len(arg) >= 2 and arg[0] == arg[-1] and arg[0] in "\\\"'" else arg
+            for arg in command
+        ]
     if not command:
         raise ValueError("Engine command cannot be empty")
+
     candidate = Path(command[0]).expanduser()
     resolved = candidate.resolve() if candidate.is_file() else None
     if resolved is None:
