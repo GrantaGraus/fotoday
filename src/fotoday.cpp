@@ -104,11 +104,8 @@ struct UndoState {
     int previousSide = 1, previousCastling = 0, previousEp = -1;
     int previousHalfmove = 0, previousFullmove = 1;
     uint64_t previousHashKey = 0;
-    std::array<uint64_t, 2> previousOccupancy{};
-    std::array<std::array<uint64_t, 7>, 2> previousPieceBoards{};
-    std::array<int8_t, 2> previousKingSquares{{-1, -1}};
 };
-static_assert(sizeof(UndoState) <= 192, "Undo state should remain compact");
+static_assert(sizeof(UndoState) <= 64, "Undo record should remain compact");
 
 void initializePositionCaches(Position& p);
 uint64_t recomputePositionHash(const Position& p);
@@ -381,9 +378,6 @@ void makeMoveInPlace(Position& p, const Move& m, UndoState& undo) {
     undo.previousHalfmove = p.halfmove;
     undo.previousFullmove = p.fullmove;
     undo.previousHashKey = p.hashKey;
-    undo.previousOccupancy = p.occupancy;
-    undo.previousPieceBoards = p.pieceBoards;
-    undo.previousKingSquares = p.kingSquares;
 
     p.board[m.from] = EMPTY;
     if (m.flags & FLAG_EP) p.board[captureSquare] = EMPTY;
@@ -459,10 +453,41 @@ void unmakeMoveInPlace(Position& p, const Move& m, const UndoState& undo) {
     p.ep = undo.previousEp;
     p.halfmove = undo.previousHalfmove;
     p.fullmove = undo.previousFullmove;
+    const int movingColorIndex = undo.previousSide == 1 ? 0 : 1;
+    const int capturedColorIndex = 1 - movingColorIndex;
+    const int movingType = typeOf(undo.movingPiece);
+    const int placedType = m.promo ? m.promo : movingType;
+    const uint64_t fromBit = 1ULL << m.from;
+    const uint64_t toBit = 1ULL << m.to;
+
+    // Reverse the moving piece's destination/source masks.
+    p.occupancy[movingColorIndex] &= ~toBit;
+    p.occupancy[movingColorIndex] |= fromBit;
+    p.pieceBoards[movingColorIndex][placedType] &= ~toBit;
+    p.pieceBoards[movingColorIndex][movingType] |= fromBit;
+
+    // Reverse the rook relocation for castling.
+    if (m.flags & FLAG_CASTLE) {
+        const int rookFrom = m.to > m.from ? m.from + 3 : m.from - 4;
+        const int rookTo = m.to > m.from ? m.from + 1 : m.from - 1;
+        const uint64_t rookFromBit = 1ULL << rookFrom;
+        const uint64_t rookToBit = 1ULL << rookTo;
+        p.occupancy[movingColorIndex] &= ~rookToBit;
+        p.occupancy[movingColorIndex] |= rookFromBit;
+        p.pieceBoards[movingColorIndex][ROOK] &= ~rookToBit;
+        p.pieceBoards[movingColorIndex][ROOK] |= rookFromBit;
+    }
+
+    // Restore a captured unit, including the off-destination en-passant square.
+    if (undo.capturedPiece != EMPTY) {
+        const uint64_t captureBit = 1ULL << undo.captureSquare;
+        const int capturedType = typeOf(undo.capturedPiece);
+        p.occupancy[capturedColorIndex] |= captureBit;
+        p.pieceBoards[capturedColorIndex][capturedType] |= captureBit;
+    }
+    if (movingType == KING) p.kingSquares[movingColorIndex] = static_cast<int8_t>(m.from);
+
     p.hashKey = undo.previousHashKey;
-    p.occupancy = undo.previousOccupancy;
-    p.pieceBoards = undo.previousPieceBoards;
-    p.kingSquares = undo.previousKingSquares;
 }
 
 Position makeMove(const Position& p, const Move& m) {
