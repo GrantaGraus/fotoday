@@ -92,6 +92,22 @@ jobs:
         run: |
           python3 tests/compare_benchmarks.py artifacts/pre-aspiration-search-benchmark.json artifacts/2.0.0-search-benchmark.json --output artifacts/aspiration-comparison.json
 
+      - name: Capture pre-aspiration high-node benchmark
+        env:
+          FOTODAY_SOURCE_SHA: 9823156faab28e7e8529d91ef4b7313e49d7ddaa
+        run: |
+          python3 tests/search_benchmark.py /tmp/fotoday-pre-aspiration/fotoday --nodes 500000 --repeats 3 --output artifacts/pre-aspiration-search-benchmark-500k.json
+
+      - name: Capture candidate high-node benchmark
+        env:
+          FOTODAY_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 tests/search_benchmark.py ./fotoday --nodes 500000 --repeats 3 --output artifacts/2.0.0-search-benchmark-500k.json
+
+      - name: Compare aspiration windows at higher node budget
+        run: |
+          python3 tests/compare_benchmarks.py artifacts/pre-aspiration-search-benchmark-500k.json artifacts/2.0.0-search-benchmark-500k.json --output artifacts/aspiration-comparison-500k.json
+
       - name: Upload search benchmark reports
         uses: actions/upload-artifact@v4
         with:
