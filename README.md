@@ -109,7 +109,7 @@ At the prompts, use the lowercase engine name `fotoday` and version label `1.0.0
 - Common insufficient-material cases are recognized, but dead-position detection and full draw-claim handling are not exhaustive.
 - The move generator passes the included standard perft positions, but those tests are not exhaustive proof of correctness for every legal chess position.
 - Royal Attack and Royal Fortress are evaluation preferences, not guarantees. The engine cannot make every enemy move dangerous or make every capture of its pieces impossible; tactical search and opponent choices still matter.
-- No 2627 rapid Elo rating is claimed. A defensible rating would require large match sets against calibrated opponents with controlled hardware and time controls.
+- No specific rapid Elo rating is claimed. A defensible rating would require large match sets against calibrated opponents with controlled hardware and time controls.
 
 ## Version history
 
